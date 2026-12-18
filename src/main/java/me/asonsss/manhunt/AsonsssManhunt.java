@@ -28,6 +28,7 @@ import org.bukkit.command.TabCompleter;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.ArmorStand;
+import org.bukkit.entity.EnderCrystal;
 import org.bukkit.entity.EnderDragon;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
@@ -44,6 +45,7 @@ import org.bukkit.event.block.Action;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockExplodeEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
+import org.bukkit.event.entity.EnderDragonChangePhaseEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityDeathEvent;
@@ -88,15 +90,16 @@ import org.bukkit.util.Vector;
 
 import java.io.File;
 import java.lang.reflect.Method;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
-import java.util.LinkedList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -107,76 +110,14 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 /**
- * Полный исходный код плагина: Asonsss_manhunt (Версия 1.6.0 — Исправление под Paper 26.3)
- *
- * ======================== 1. ФАЙЛ src/main/resources/plugin.yml ========================
- * name: Asonsss_manhunt
- * version: '1.6.0'
- * main: me.asonsss.manhunt.AsonsssManhunt
- * api-version: '1.21'
- * description: Manhunt plugin v1.6.0 for Paper 26.3 with /sp restart, 200-block ocean seed filter, 10s death replay, /stop & /resume
- * commands:
- *   manhunt:
- *     description: Основная команда управления Manhunt
- *     aliases: [speedrun]
- *     usage: /manhunt <game|speedruner|hunter|difficulty|info> ...
- *   sp:
- *     description: Команды спидранера для настройки сложности, перезапуска мира и выбора места старта
- *     usage: /sp <difficulty|pickplace|restart> ...
- *   ready:
- *     description: Подтвердить готовность к началу игры
- *     usage: /ready
- *   unready:
- *     description: Отменить готовность к началу игры
- *     usage: /unready
- *   fortrest:
- *     description: Найти ближайшую крепость Незера (только для спидранера на сложности Easy)
- *     usage: /fortrest
- *   pause:
- *     description: Поставить игру на паузу (до 180 секунд)
- *     aliases: [p]
- *     usage: /pause <секунды>
- *   compass:
- *     description: Получить компас охотника во время игры
- *     aliases: [c]
- *     usage: /compass
- *   stop:
- *     description: Надолго остановить игру Manhunt с сохранением состояния
- *     usage: /stop
- *   resume:
- *     description: Возобновить остановленную игру Manhunt
- *     usage: /resume
- *
- * ======================== 2. ФАЙЛ pom.xml (для сборки через Maven) ========================
- * <project xmlns="http://maven.apache.org/POM/4.0.0"
- *          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
- *          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
- *     <modelVersion>4.0.0</modelVersion>
- *     <groupId>me.asonsss</groupId>
- *     <artifactId>Asonsss_manhunt</artifactId>
- *     <version>1.6.0</version>
- *     <packaging>jar</packaging>
- *     <properties>
- *         <maven.compiler.source>21</maven.compiler.source>
- *         <maven.compiler.target>21</maven.compiler.target>
- *         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
- *     </properties>
- *     <repositories>
- *         <repository>
- *             <id>spigot-repo</id>
- *             <url>https://hub.spigotmc.org/nexus/content/repositories/snapshots/</url>
- *         </repository>
- *     </repositories>
- *     <dependencies>
- *         <dependency>
- *             <groupId>org.spigotmc</groupId>
- *             <artifactId>spigot-api</artifactId>
- *             <version>1.21.1-R0.1-SNAPSHOT</version>
- *             <scope>provided</scope>
- *         </dependency>
- *     </dependencies>
- * </project>
- * ==========================================================================================
+ * Полный исходный код плагина: Asonsss_manhunt (Версия 1.7.0 — Paper 26.3)
+ * Новое в 1.7.0:
+ * 1. Шкала прогресса спидранера (8 этапов в BossBar, видима спидранеру в игре и всем после смерти/победы).
+ * 2. Запрет ломать/ставить блоки до фактического старта игры (IN_GAME).
+ * 3. Запрет охотникам входить в Энд до спидранера (постепенная смерть за 5 сек с исчезновением вещей).
+ * 4. Команда /stop доступна только администраторам.
+ * 5. Зацикленный 20-секундный повтор победы спидранера (запуск после открытия портала Энда, ТП остальных в Энд).
+ * 6. Оптимизация производительности (кэширование рефлексии и профилей, запись повтора 10 Гц, дифф-обновление Scoreboard и компасов).
  */
 public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecutor, TabCompleter {
 
@@ -190,24 +131,27 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         PRE_HIT_WAIT,
         IN_GAME,
         REPLAYING_DEATH,
+        REPLAYING_VICTORY,
         ENDED
     }
 
     public enum DifficultyMode {
-        EASY("EASY", ChatColor.GREEN, 30.0, 10000.0, 1000.0),
-        MEDIUM("MEDIUM", ChatColor.YELLOW, 30.0, 9000.0, 500.0),
-        HARD("HARD", ChatColor.RED, 20.0, 8000.0, 500.0),
-        IMPOSSIBLE("IMPOSSIBLE", ChatColor.DARK_PURPLE, 20.0, 30000000.0, 500.0);
+        EASY("EASY", ChatColor.GREEN, BarColor.GREEN, 30.0, 10000.0, 1000.0),
+        MEDIUM("MEDIUM", ChatColor.YELLOW, BarColor.YELLOW, 30.0, 9000.0, 500.0),
+        HARD("HARD", ChatColor.RED, BarColor.RED, 20.0, 8000.0, 500.0),
+        IMPOSSIBLE("IMPOSSIBLE", ChatColor.DARK_PURPLE, BarColor.PURPLE, 20.0, 30000000.0, 500.0);
 
         private final String displayName;
         private final ChatColor color;
+        private final BarColor barColor;
         private final double speedrunnerMaxHealth;
         private final double gameBorderSize;
         private final double pickPlaceBorderSize;
 
-        DifficultyMode(String displayName, ChatColor color, double speedrunnerMaxHealth, double gameBorderSize, double pickPlaceBorderSize) {
+        DifficultyMode(String displayName, ChatColor color, BarColor barColor, double speedrunnerMaxHealth, double gameBorderSize, double pickPlaceBorderSize) {
             this.displayName = displayName;
             this.color = color;
+            this.barColor = barColor;
             this.speedrunnerMaxHealth = speedrunnerMaxHealth;
             this.gameBorderSize = gameBorderSize;
             this.pickPlaceBorderSize = pickPlaceBorderSize;
@@ -219,6 +163,10 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
         public ChatColor getColor() {
             return color;
+        }
+
+        public BarColor getBarColor() {
+            return barColor;
         }
 
         public String getColoredDisplayName() {
@@ -306,19 +254,10 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     }
 
     // =========================================================================
-    // СТРУКТУРЫ ДАННЫХ ДЛЯ 10-СЕКУНДНОГО ПОВТОРА СМЕРТИ (DEATH REPLAY)
+    // СТРУКТУРЫ ДАННЫХ ДЛЯ ПОВТОРА СМЕРТИ (10с) И ПОБЕДЫ (20с)
     // =========================================================================
 
-    private static final class PlayerSnapshot {
-        final UUID uuid;
-        final String name;
-        final String displayName;
-        final Location location;
-        final boolean sneaking;
-        final Pose pose;
-        final Object playerProfile;
-        final boolean swungHand;
-        final boolean hurt;
+    private static final class EquipmentSnapshot {
         final ItemStack helmet;
         final ItemStack chestplate;
         final ItemStack leggings;
@@ -326,28 +265,73 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         final ItemStack mainHand;
         final ItemStack offHand;
 
-        PlayerSnapshot(Player p, boolean swungHand, boolean hurt) {
+        EquipmentSnapshot(EntityEquipment eq) {
+            if (eq == null) {
+                this.helmet = null;
+                this.chestplate = null;
+                this.leggings = null;
+                this.boots = null;
+                this.mainHand = null;
+                this.offHand = null;
+            } else {
+                this.helmet = cloneIfNotAir(eq.getHelmet());
+                this.chestplate = cloneIfNotAir(eq.getChestplate());
+                this.leggings = cloneIfNotAir(eq.getLeggings());
+                this.boots = cloneIfNotAir(eq.getBoots());
+                this.mainHand = cloneIfNotAir(eq.getItemInMainHand());
+                this.offHand = cloneIfNotAir(eq.getItemInOffHand());
+            }
+        }
+
+        private static ItemStack cloneIfNotAir(ItemStack item) {
+            if (item == null || item.getType() == Material.AIR) return null;
+            return item.clone();
+        }
+
+        boolean matchesLive(EntityEquipment eq) {
+            if (eq == null) {
+                return helmet == null && chestplate == null && leggings == null
+                        && boots == null && mainHand == null && offHand == null;
+            }
+            return itemEquals(helmet, eq.getHelmet())
+                    && itemEquals(chestplate, eq.getChestplate())
+                    && itemEquals(leggings, eq.getLeggings())
+                    && itemEquals(boots, eq.getBoots())
+                    && itemEquals(mainHand, eq.getItemInMainHand())
+                    && itemEquals(offHand, eq.getItemInOffHand());
+        }
+
+        private static boolean itemEquals(ItemStack cached, ItemStack live) {
+            boolean liveEmpty = (live == null || live.getType() == Material.AIR);
+            if (cached == null) return liveEmpty;
+            if (liveEmpty) return false;
+            return cached.getType() == live.getType()
+                    && cached.getAmount() == live.getAmount()
+                    && Objects.equals(cached, live);
+        }
+    }
+
+    private static final class PlayerSnapshot {
+        final UUID uuid;
+        final String name;
+        final String displayName;
+        final Location location;
+        final Pose pose;
+        final Object playerProfile;
+        final boolean swungHand;
+        final boolean hurt;
+        final EquipmentSnapshot equipment;
+
+        PlayerSnapshot(Player p, Object cachedProfile, EquipmentSnapshot equipment, boolean swungHand, boolean hurt) {
             this.uuid = p.getUniqueId();
             this.name = p.getName();
             this.displayName = p.getDisplayName();
             this.location = p.getLocation().clone();
-            this.sneaking = p.isSneaking();
             this.pose = p.getPose();
-            Object prof = null;
-            try {
-                prof = p.getClass().getMethod("getPlayerProfile").invoke(p);
-            } catch (Throwable ignored) {
-            }
-            this.playerProfile = prof;
+            this.playerProfile = cachedProfile;
             this.swungHand = swungHand;
             this.hurt = hurt;
-            EntityEquipment eq = p.getEquipment();
-            this.helmet = eq != null && eq.getHelmet() != null ? eq.getHelmet().clone() : null;
-            this.chestplate = eq != null && eq.getChestplate() != null ? eq.getChestplate().clone() : null;
-            this.leggings = eq != null && eq.getLeggings() != null ? eq.getLeggings().clone() : null;
-            this.boots = eq != null && eq.getBoots() != null ? eq.getBoots().clone() : null;
-            this.mainHand = eq != null && eq.getItemInMainHand() != null ? eq.getItemInMainHand().clone() : null;
-            this.offHand = eq != null && eq.getItemInOffHand() != null ? eq.getItemInOffHand().clone() : null;
+            this.equipment = equipment;
         }
     }
 
@@ -356,13 +340,9 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         final EntityType type;
         final Location location;
         final ItemStack droppedItem;
-        final ItemStack helmet;
-        final ItemStack chestplate;
-        final ItemStack leggings;
-        final ItemStack boots;
-        final ItemStack mainHand;
+        final EquipmentSnapshot equipment;
 
-        EntitySnapshot(Entity entity) {
+        EntitySnapshot(Entity entity, EquipmentSnapshot equipment) {
             this.uuid = entity.getUniqueId();
             this.type = entity.getType();
             this.location = entity.getLocation().clone();
@@ -371,20 +351,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             } else {
                 this.droppedItem = null;
             }
-            if (entity instanceof LivingEntity) {
-                EntityEquipment eq = ((LivingEntity) entity).getEquipment();
-                this.helmet = eq != null && eq.getHelmet() != null ? eq.getHelmet().clone() : null;
-                this.chestplate = eq != null && eq.getChestplate() != null ? eq.getChestplate().clone() : null;
-                this.leggings = eq != null && eq.getLeggings() != null ? eq.getLeggings().clone() : null;
-                this.boots = eq != null && eq.getBoots() != null ? eq.getBoots().clone() : null;
-                this.mainHand = eq != null && eq.getItemInMainHand() != null ? eq.getItemInMainHand().clone() : null;
-            } else {
-                this.helmet = null;
-                this.chestplate = null;
-                this.leggings = null;
-                this.boots = null;
-                this.mainHand = null;
-            }
+            this.equipment = equipment;
         }
     }
 
@@ -401,9 +368,9 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     }
 
     private static final class ReplayFrame {
-        final List<PlayerSnapshot> players = new ArrayList<>();
-        final List<EntitySnapshot> entities = new ArrayList<>();
-        final List<BlockChangeRecord> blockChanges = new ArrayList<>();
+        final List<PlayerSnapshot> players = new ArrayList<>(4);
+        final List<EntitySnapshot> entities = new ArrayList<>(8);
+        final List<BlockChangeRecord> blockChanges = new ArrayList<>(2);
     }
 
     private static final String SOUND_ELECTRIC_PIANO = "block.note_block.pling";
@@ -411,26 +378,32 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     private static final String SOUND_WITHER_SPAWN = "entity.wither.spawn";
     private static final String SOUND_CHALLENGE_COMPLETE = "ui.toast.challenge_complete";
     private static final String SOUND_PLAYER_HURT = "entity.player.hurt";
+    private static final String SOUND_WITHER_HURT = "entity.wither.hurt";
 
-    private static final float PITCH_C_OCTAVE_1 = 0.707107f; // 15-5 сек: C (первая гамма)
-    private static final float PITCH_E_OCTAVE_1 = 0.890899f; // 4 сек: E (первая гамма)
-    private static final float PITCH_G_OCTAVE_2 = 1.059463f; // 3 сек: G (вторая гамма)
-    private static final float PITCH_C_OCTAVE_2 = 1.414214f; // 2 сек: C (вторая гамма)
-    private static final float PITCH_E_OCTAVE_2 = 1.781797f; // 1 сек: E (вторая гамма)
+    private static final float PITCH_C_OCTAVE_1 = 0.707107f;
+    private static final float PITCH_E_OCTAVE_1 = 0.890899f;
+    private static final float PITCH_G_OCTAVE_2 = 1.059463f;
+    private static final float PITCH_C_OCTAVE_2 = 1.414214f;
+    private static final float PITCH_E_OCTAVE_2 = 1.781797f;
 
     private static final String TEAM_SPEEDRUNNER = "mh_speedrunner";
     private static final String TEAM_HUNTERS = "mh_hunters";
     private static final String OBJECTIVE_SIDEBAR = "mh_sidebar";
 
     private static final double PRE_GAME_BORDER_SIZE = 30.0;
-    private static final double DEFAULT_MINECRAFT_BORDER = 30000000.0; // 30 миллионов блоков
-    private static final long IMPOSSIBLE_TIME_LIMIT_SECONDS = 4L * 60L * 60L; // 4 часа = 14400 секунд
+    private static final double DEFAULT_MINECRAFT_BORDER = 30000000.0;
+    private static final long IMPOSSIBLE_TIME_LIMIT_SECONDS = 4L * 60L * 60L; // 4 часа
     private static final int MAX_PAUSE_SECONDS = 180;
     private static final long PAUSE_COOLDOWN_MILLIS = 10L * 60L * 1000L; // 10 минут
-    private static final long COMBAT_PAUSE_LOCK_MILLIS = 60L * 1000L; // 1 минута после удара
-    private static final int REPLAY_BUFFER_TICKS = 200; // 10 секунд = 200 тиков
+    private static final long COMBAT_PAUSE_LOCK_MILLIS = 60L * 1000L; // 1 минута
+
+    // Оптимизация записи повтора: запись каждые 2 тика (10 Гц) — в 2 раза меньше нагрузки, клиент плавно интерполирует
+    private static final long REPLAY_RECORD_INTERVAL_TICKS = 2L;
+    private static final int REPLAY_DEATH_FRAMES = 100;   // 100 * 2 тика = 200 тиков = 10 секунд
+    private static final int REPLAY_VICTORY_FRAMES = 200; // 200 * 2 тика = 400 тиков = 20 секунд
     private static final double REPLAY_CAPTURE_RADIUS = 32.0;
-    private static final int OCEAN_CHECK_RADIUS = 200; // Проверка отсутствия океана в радиусе 200 блоков от (0, 0)
+    private static final int REPLAY_MAX_ENTITIES_PER_FRAME = 25;
+    private static final int OCEAN_CHECK_RADIUS = 200;
 
     private static final int BOX_MIN_X = -10;
     private static final int BOX_MAX_X = 9;
@@ -438,6 +411,19 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     private static final int BOX_MAX_Y = 269;
     private static final int BOX_MIN_Z = -10;
     private static final int BOX_MAX_Z = 9;
+
+    // Кэшированные типы эффектов и рефлексия для снижения нагрузки на CPU
+    private PotionEffectType effectSpeed;
+    private PotionEffectType effectStrength;
+    private PotionEffectType effectRegen;
+    private PotionEffectType effectSlowness;
+    private PotionEffectType effectSaturation;
+    private Method cachedGetPlayerProfileMethod;
+    private Method cachedGetBiomeMethod;
+    private Method cachedPlayHurtMethod;
+    private Method cachedSetRespawnLocationMethod;
+    private Object cachedMaxHealthAttribute;
+    private Method cachedGetAttributeMethod;
 
     private GameState gameState = GameState.IDLE;
     private DifficultyMode selectedDifficulty = null;
@@ -447,6 +433,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     private final Set<UUID> readyPlayers = new HashSet<>();
 
     private final Map<World.Environment, Location> lastRunnerLocations = new EnumMap<>(World.Environment.class);
+    private final Map<UUID, Location> lastCompassTargetPerHunter = new HashMap<>();
     private final Set<PotionEffectType> trackedRunnerEffects = new HashSet<>();
 
     private final Set<BlockPos> runnerOverworldPortalBlocks = new HashSet<>();
@@ -454,6 +441,25 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     private Location runnerInitialNetherPortalCenter = null;
     private long lastWrongPortalWarningMillis = 0L;
     private long lastBorderWarningMillis = 0L;
+
+    // Прогресс спидранера (1.7.0)
+    private BossBar progressBossBar = null;
+    private int speedrunnerProgressStage = 0; // 0 = нет, 1..8 = этапы
+    private boolean runnerEnteredNether = false;
+    private boolean achievedBlazeRods = false;
+    private boolean achievedEnderPearls = false;
+    private boolean speedrunnerEnteredEnd = false;
+    private boolean sawEndCrystals = false;
+
+    // Наказание охотников за ранний вход в Энд (1.7.0)
+    private final Map<UUID, BukkitTask> earlyEndPunishmentTasks = new HashMap<>();
+    private final Set<UUID> huntersDyingInEndEarly = new HashSet<>();
+
+    // Повтор победы спидранера (1.7.0)
+    private boolean dragonKilledPendingVictory = false;
+    private BukkitTask portalOpenWaitTask = null;
+    private List<ReplayFrame> pendingVictoryFrames = null;
+    private boolean victoryWinAnnouncedThisGame = false;
 
     private World activeOverworld = null;
     private Location chosenStartLocation = null;
@@ -467,10 +473,12 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     private BukkitTask replayRecordingTask = null;
     private BukkitTask replayPlaybackTask = null;
 
-    private final LinkedList<ReplayFrame> replayFrames = new LinkedList<>();
+    private final Deque<ReplayFrame> replayFrames = new ArrayDeque<>(REPLAY_VICTORY_FRAMES + 4);
     private final List<BlockChangeRecord> pendingBlockChangesThisTick = new ArrayList<>();
     private final Set<UUID> swungHandThisTick = new HashSet<>();
     private final Set<UUID> hurtThisTick = new HashSet<>();
+    private final Map<UUID, Object> cachedPlayerProfiles = new HashMap<>();
+    private final Map<UUID, EquipmentSnapshot> lastRecordedEquipment = new HashMap<>();
     private final Map<UUID, LivingEntity> replayPlayerClones = new HashMap<>();
     private final Map<UUID, Entity> replayEntityClones = new HashMap<>();
     private final Map<UUID, ItemStack> cachedPlayerSkulls = new HashMap<>();
@@ -478,8 +486,14 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     private boolean huntersWinAnnouncedThisGame = false;
     private Location lastReplaySpectatorLoc = null;
 
+    // Кэш строк Scoreboard для дифференциального обновления (без мигания и лагов)
     private long elapsedGameSeconds = 0L;
     private boolean scoreboardActive = false;
+    private String lastSbDiffLine = null;
+    private String lastSbRunnerLine = null;
+    private String lastSbHuntersLine = null;
+    private String lastSbTimerLine = null;
+    private boolean sbStaticLinesInitialized = false;
 
     private boolean prePauseActive = false;
     private boolean gamePaused = false;
@@ -503,6 +517,8 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         }
         this.savedStateFile = new File(getDataFolder(), "saved_state.yml");
 
+        initCachedReflectionAndTypes();
+
         Bukkit.getPluginManager().registerEvents(this, this);
 
         registerCommand("manhunt");
@@ -522,11 +538,49 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
         loadSavedGameStateIfPresent();
 
-        getLogger().info("Asonsss_manhunt v1.6.0 успешно запущен!");
+        getLogger().info("Asonsss_manhunt v1.7.0 успешно запущен!");
+    }
+
+    private void initCachedReflectionAndTypes() {
+        effectSpeed = resolvePotionEffect("speed", "SPEED");
+        effectStrength = resolvePotionEffect("strength", "STRENGTH", "INCREASE_DAMAGE");
+        effectRegen = resolvePotionEffect("regeneration", "REGENERATION");
+        effectSlowness = resolvePotionEffect("slowness", "SLOWNESS", "SLOW");
+        effectSaturation = resolvePotionEffect("saturation", "SATURATION");
+
+        try {
+            cachedGetPlayerProfileMethod = Player.class.getMethod("getPlayerProfile");
+        } catch (Throwable ignored) {
+        }
+        try {
+            cachedGetBiomeMethod = World.class.getMethod("getBiome", int.class, int.class, int.class);
+        } catch (Throwable ignored) {
+        }
+        try {
+            cachedPlayHurtMethod = LivingEntity.class.getMethod("playHurtAnimation", float.class);
+        } catch (Throwable ignored) {
+        }
+        try {
+            cachedSetRespawnLocationMethod = Player.class.getMethod("setRespawnLocation", Location.class, boolean.class);
+        } catch (Throwable ignored) {
+        }
+        try {
+            cachedMaxHealthAttribute = Registry.ATTRIBUTE.get(NamespacedKey.minecraft("max_health"));
+            if (cachedMaxHealthAttribute == null) {
+                cachedMaxHealthAttribute = Registry.ATTRIBUTE.get(NamespacedKey.minecraft("generic.max_health"));
+            }
+            cachedGetAttributeMethod = Player.class.getMethod("getAttribute", Class.forName("org.bukkit.attribute.Attribute"));
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override
     public void onDisable() {
+        cancelAllEarlyEndPunishments();
+        if (portalOpenWaitTask != null) {
+            portalOpenWaitTask.cancel();
+            portalOpenWaitTask = null;
+        }
         if (longTermStopped && gameState == GameState.IN_GAME) {
             saveGameStateToDisk();
         } else {
@@ -535,6 +589,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             cleanupReplayEntities();
             removeWaitingBox();
             clearSidebarScoreboard();
+            removeProgressBossBar();
             resetAllPlayerStates();
         }
         if (gameLoopTask != null) {
@@ -589,19 +644,288 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     }
 
     // =========================================================================
+    // ШКАЛА ПРОГРЕССА СПИДРАНЕРА (BOSSBAR — 8 ЭТАПОВ)
+    // =========================================================================
+
+    private void resetSpeedrunnerProgress() {
+        speedrunnerProgressStage = 0;
+        runnerEnteredNether = false;
+        achievedBlazeRods = false;
+        achievedEnderPearls = false;
+        speedrunnerEnteredEnd = false;
+        sawEndCrystals = false;
+        removeProgressBossBar();
+    }
+
+    private void removeProgressBossBar() {
+        if (progressBossBar != null) {
+            progressBossBar.removeAll();
+            progressBossBar = null;
+        }
+    }
+
+    private void advanceProgressStage(int targetStage) {
+        if (targetStage <= speedrunnerProgressStage || targetStage < 1 || targetStage > 8) {
+            return;
+        }
+        speedrunnerProgressStage = targetStage;
+        boolean showToAll = shouldShowProgressToAll();
+        updateProgressBossBar(showToAll);
+    }
+
+    private boolean shouldShowProgressToAll() {
+        return gameState == GameState.REPLAYING_DEATH
+                || gameState == GameState.REPLAYING_VICTORY
+                || gameState == GameState.ENDED
+                || dragonKilledPendingVictory;
+    }
+
+    private void updateProgressBossBar(boolean showToAll) {
+        if (speedrunnerProgressStage < 1) return;
+
+        if (progressBossBar == null) {
+            progressBossBar = Bukkit.createBossBar("", BarColor.GREEN, BarStyle.SOLID);
+        }
+
+        BarColor color;
+        String title;
+        switch (speedrunnerProgressStage) {
+            case 1:
+                color = BarColor.GREEN;
+                title = ChatColor.DARK_GREEN + "1 Этап - Начало";
+                break;
+            case 2:
+                color = BarColor.RED;
+                title = ChatColor.RED + "2 Этап - Ад";
+                break;
+            case 3:
+                color = BarColor.RED;
+                title = ChatColor.RED + "3 Этап - Добыча ресурсов";
+                break;
+            case 4:
+                color = BarColor.RED;
+                title = ChatColor.RED + "4 Этап - Последние ингредиенты";
+                break;
+            case 5:
+                color = BarColor.RED;
+                title = ChatColor.RED + "5 Этап - Путь к крепости";
+                break;
+            case 6:
+                color = BarColor.PURPLE;
+                title = ChatColor.DARK_PURPLE + "6 Этап - Последний путь";
+                break;
+            case 7:
+                color = BarColor.PURPLE;
+                title = ChatColor.DARK_PURPLE + "7 Этап - Финальная битва";
+                break;
+            case 8:
+            default:
+                DifficultyMode diff = selectedDifficulty != null ? selectedDifficulty : DifficultyMode.MEDIUM;
+                color = diff.getBarColor();
+                String runnerName = resolveSpeedrunnerName();
+                title = diff.getColor() + "ПОБЕДА!! - " + runnerName + " одержал победу в " + diff.getDisplayName() + "!";
+                break;
+        }
+
+        progressBossBar.setColor(color);
+        progressBossBar.setTitle(title);
+        progressBossBar.setProgress(Math.max(0.0, Math.min(1.0, speedrunnerProgressStage / 8.0)));
+
+        syncProgressBossBarViewers(showToAll);
+    }
+
+    private void syncProgressBossBarViewers(boolean showToAll) {
+        if (progressBossBar == null) return;
+        if (showToAll) {
+            for (Player p : Bukkit.getOnlinePlayers()) {
+                if (!progressBossBar.getPlayers().contains(p)) {
+                    progressBossBar.addPlayer(p);
+                }
+            }
+        } else {
+            List<Player> currentViewers = new ArrayList<>(progressBossBar.getPlayers());
+            for (Player viewer : currentViewers) {
+                if (speedrunnerUuid == null || !speedrunnerUuid.equals(viewer.getUniqueId())) {
+                    progressBossBar.removePlayer(viewer);
+                }
+            }
+            Player runner = speedrunnerUuid != null ? Bukkit.getPlayer(speedrunnerUuid) : null;
+            if (runner != null && runner.isOnline() && !progressBossBar.getPlayers().contains(runner)) {
+                progressBossBar.addPlayer(runner);
+            }
+        }
+    }
+
+    private String resolveSpeedrunnerName() {
+        if (speedrunnerUuid == null) return "Спидранер";
+        Player sr = Bukkit.getPlayer(speedrunnerUuid);
+        if (sr != null) return sr.getName();
+        String offlineName = Bukkit.getOfflinePlayer(speedrunnerUuid).getName();
+        return offlineName != null ? offlineName : "Спидранер";
+    }
+
+    private void checkSpeedrunnerProgress(Player runner) {
+        if (gameState != GameState.IN_GAME || dragonKilledPendingVictory || runner == null || !runner.isOnline() || runner.isDead()) {
+            return;
+        }
+
+        World.Environment env = runner.getWorld().getEnvironment();
+
+        // Этап 2: Попадание в Ад
+        if (env == World.Environment.NETHER) {
+            runnerEnteredNether = true;
+            advanceProgressStage(2);
+        }
+
+        // Этапы 3 и 4: 6 стержней ифрита и/или 12 эндер-жемчугов (в любом порядке)
+        if (!achievedBlazeRods || !achievedEnderPearls) {
+            int blazeRods = 0;
+            int enderPearls = 0;
+            ItemStack[] contents = runner.getInventory().getContents();
+            for (ItemStack item : contents) {
+                if (item == null) continue;
+                Material type = item.getType();
+                if (type == Material.BLAZE_ROD) {
+                    blazeRods += item.getAmount();
+                } else if (type == Material.ENDER_PEARL) {
+                    enderPearls += item.getAmount();
+                }
+            }
+            if (blazeRods >= 6) {
+                achievedBlazeRods = true;
+            }
+            if (enderPearls >= 12) {
+                achievedEnderPearls = true;
+            }
+
+            int completedGoals = (achievedBlazeRods ? 1 : 0) + (achievedEnderPearls ? 1 : 0);
+            if (completedGoals >= 1) {
+                advanceProgressStage(3);
+            }
+            if (completedGoals >= 2) {
+                advanceProgressStage(4);
+            }
+        }
+
+        // Этап 5: Покинул Ад после добычи 12 пёрлов и 6 стержней
+        if (speedrunnerProgressStage < 5
+                && env == World.Environment.NORMAL
+                && runnerEnteredNether
+                && achievedBlazeRods
+                && achievedEnderPearls) {
+            advanceProgressStage(5);
+        }
+
+        // Этап 6: Вошёл в Энд
+        if (env == World.Environment.THE_END) {
+            speedrunnerEnteredEnd = true;
+            advanceProgressStage(6);
+
+            // Этап 7: Уничтожил все кристаллы в Энде
+            if (speedrunnerProgressStage < 7) {
+                Collection<EnderCrystal> crystals = runner.getWorld().getEntitiesByClass(EnderCrystal.class);
+                if (!crystals.isEmpty()) {
+                    sawEndCrystals = true;
+                } else if (sawEndCrystals) {
+                    advanceProgressStage(7);
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // ЗАПРЕТ РАННЕГО ВХОДА ОХОТНИКОВ В ЭНД (СМЕРТЬ ЗА 5 СЕК + ИСЧЕЗНОВЕНИЕ ВЕЩЕЙ)
+    // =========================================================================
+
+    private void startEarlyEndPunishment(Player hunter) {
+        if (hunter == null) return;
+        UUID uuid = hunter.getUniqueId();
+        if (earlyEndPunishmentTasks.containsKey(uuid)) return;
+
+        huntersDyingInEndEarly.add(uuid);
+        hunter.sendTitle(
+                ChatColor.DARK_RED + "ЭНД ЗАКРЫТ!",
+                ChatColor.RED + "Спидранер ещё не вошёл! Смерть через 5 сек...",
+                5, 45, 10
+        );
+        Bukkit.broadcastMessage(ChatColor.GOLD + "[Manhunt] " + ChatColor.RED + "Охотник "
+                + hunter.getName() + " вошёл в Энд раньше спидранера и погибнет через 5 секунд!");
+
+        BukkitTask task = new BukkitRunnable() {
+            int secondsLeft = 5;
+
+            @Override
+            public void run() {
+                if (gameState != GameState.IN_GAME || dragonKilledPendingVictory || speedrunnerEnteredEnd) {
+                    huntersDyingInEndEarly.remove(uuid);
+                    earlyEndPunishmentTasks.remove(uuid);
+                    this.cancel();
+                    return;
+                }
+                if (gamePaused || longTermStopped) {
+                    return;
+                }
+
+                Player p = Bukkit.getPlayer(uuid);
+                if (p == null || !p.isOnline() || p.isDead()) {
+                    earlyEndPunishmentTasks.remove(uuid);
+                    this.cancel();
+                    return;
+                }
+
+                if (p.getWorld().getEnvironment() != World.Environment.THE_END) {
+                    huntersDyingInEndEarly.remove(uuid);
+                    earlyEndPunishmentTasks.remove(uuid);
+                    this.cancel();
+                    return;
+                }
+
+                secondsLeft--;
+                playSoundSafe(p, SOUND_WITHER_HURT, 1.0f, 0.8f);
+
+                if (secondsLeft > 0) {
+                    p.sendTitle(
+                            ChatColor.RED + "Смерть через " + secondsLeft + "...",
+                            ChatColor.DARK_RED + "Ваши вещи исчезнут!",
+                            0, 25, 5
+                    );
+                    double hp = p.getHealth();
+                    double dmg = Math.min(4.0, Math.max(0.5, hp - 1.0));
+                    if (hp > 1.0) {
+                        p.damage(dmg);
+                    }
+                } else {
+                    earlyEndPunishmentTasks.remove(uuid);
+                    this.cancel();
+                    p.getInventory().clear();
+                    p.setHealth(0.0);
+                }
+            }
+        }.runTaskTimer(this, 20L, 20L);
+
+        earlyEndPunishmentTasks.put(uuid, task);
+    }
+
+    private void cancelAllEarlyEndPunishments() {
+        for (BukkitTask t : earlyEndPunishmentTasks.values()) {
+            if (t != null) t.cancel();
+        }
+        earlyEndPunishmentTasks.clear();
+        huntersDyingInEndEarly.clear();
+    }
+
+    // =========================================================================
     // ФИЛЬТРАЦИЯ СИДОВ (ОТСУТСТВИЕ ОКЕАНА В РАДИУСЕ 200 БЛОКОВ ОТ 0:0) И /sp restart
     // =========================================================================
 
-    /**
-     * Проверяет, нет ли биомов океана в радиусе 200 блоков от (0, 0).
-     * Безопасно извлекает ключ биома через Keyed#getKey() на Paper 26.3.
-     */
     private boolean isWorldOceanFreeInRadius200(World world) {
         if (world == null) return false;
         int step = 40;
         int rSq = OCEAN_CHECK_RADIUS * OCEAN_CHECK_RADIUS;
         try {
-            Method getBiomeMethod = world.getClass().getMethod("getBiome", int.class, int.class, int.class);
+            Method getBiomeMethod = cachedGetBiomeMethod != null
+                    ? cachedGetBiomeMethod
+                    : world.getClass().getMethod("getBiome", int.class, int.class, int.class);
             for (int x = -OCEAN_CHECK_RADIUS; x <= OCEAN_CHECK_RADIUS; x += step) {
                 for (int z = -OCEAN_CHECK_RADIUS; z <= OCEAN_CHECK_RADIUS; z += step) {
                     if (x * x + z * z > rSq) continue;
@@ -632,10 +956,6 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         return String.valueOf(biomeObj).toUpperCase(Locale.ROOT);
     }
 
-    /**
-     * Отключает предзагрузку чанков спавна через рефлексию (Paper 26.3 TriState.FALSE),
-     * не вызывая удалённый метод keepSpawnInMemory(boolean).
-     */
     @SuppressWarnings({"unchecked", "rawtypes"})
     private void disableKeepSpawnLoadedSafe(WorldCreator creator) {
         try {
@@ -814,11 +1134,9 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             return;
         }
 
-        if (baseCmd.equals("stop")) {
-            if (gameState == GameState.IN_GAME) {
-                event.setCancelled(true);
-                handleLongStopCommand(event.getPlayer());
-            }
+        if (baseCmd.equals("stop") && gameState == GameState.IN_GAME) {
+            event.setCancelled(true);
+            handleLongStopCommand(event.getPlayer());
         }
     }
 
@@ -966,7 +1284,6 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         String category = args[0].toLowerCase(Locale.ROOT);
         String action = args[1].toLowerCase(Locale.ROOT);
 
-        // Шаг 1: /sp difficulty select <mode>
         if (category.equals("difficulty") && action.equals("select")) {
             if (gameState != GameState.PREPARE && gameState != GameState.DIFFICULTY_SELECTED) {
                 player.sendMessage(ChatColor.RED + "Сейчас нельзя выбрать сложность. Требуется этап подготовки (Шаг 1).");
@@ -993,7 +1310,6 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             return true;
         }
 
-        // Шаг 2: /sp pickplace start
         if (category.equals("pickplace") && action.equals("start")) {
             if (gameState != GameState.DIFFICULTY_SELECTED) {
                 player.sendMessage(ChatColor.RED + "Сначала необходимо выбрать сложность командой: "
@@ -1004,7 +1320,6 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             return true;
         }
 
-        // Шаг 3: /sp pickplace end
         if (category.equals("pickplace") && action.equals("end")) {
             if (gameState != GameState.PICKING_PLACE) {
                 player.sendMessage(ChatColor.RED + "Сначала начните выбор места командой: "
@@ -1135,6 +1450,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         }
 
         player.getInventory().addItem(createHunterCompass());
+        lastCompassTargetPerHunter.remove(player.getUniqueId());
         Player runner = speedrunnerUuid != null ? Bukkit.getPlayer(speedrunnerUuid) : null;
         updateAllHunterCompasses(runner);
         player.sendMessage(ChatColor.GREEN + "Вам выдан Компас Охотника!");
@@ -1142,10 +1458,14 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     }
 
     // =========================================================================
-    // ДЛИТЕЛЬНАЯ ОСТАНОВКА ИГРЫ (/stop И /resume) С СОХРАНЕНИЕМ НА ДИСК
+    // ДЛИТЕЛЬНАЯ ОСТАНОВКА ИГРЫ (/stop — ТОЛЬКО АДМИНЫ, И /resume)
     // =========================================================================
 
     private boolean handleLongStopCommand(CommandSender sender) {
+        if (!sender.isOp() && !sender.hasPermission("manhunt.admin")) {
+            sender.sendMessage(ChatColor.RED + "У вас нет прав администратора для использования команды /stop!");
+            return true;
+        }
         if (gameState != GameState.IN_GAME) {
             sender.sendMessage(ChatColor.RED + "Команда /stop для заморозки Manhunt доступна только во время активной игры!");
             return true;
@@ -1195,7 +1515,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
         Bukkit.broadcastMessage(ChatColor.GOLD + "=============================================");
         Bukkit.broadcastMessage(ChatColor.RED + "Игра Manhunt поставлена на длительную паузу (/stop)!");
-        Bukkit.broadcastMessage(ChatColor.YELLOW + "Все позиции, роли, эффекты и компасы сохранены.");
+        Bukkit.broadcastMessage(ChatColor.YELLOW + "Все позиции, роли, эффекты, прогресс и компасы сохранены.");
         Bukkit.broadcastMessage(ChatColor.GREEN + "Чтобы возобновить игру в любой момент, пропишите: /resume");
         Bukkit.broadcastMessage(ChatColor.GOLD + "=============================================");
         return true;
@@ -1217,6 +1537,9 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         stopPauseImmediately(true);
         clearSavedGameStateFile();
         disableLocatorBarEverywhere();
+        if (speedrunnerProgressStage > 0) {
+            updateProgressBossBar(shouldShowProgressToAll());
+        }
 
         Bukkit.broadcastMessage(ChatColor.GOLD + "[Manhunt] " + ChatColor.GREEN
                 + "Игра возобновлена командой /resume! Все таймеры и компасы продолжают работу.");
@@ -1239,6 +1562,14 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             cfg.set("hunterUuids", hunterUuids.stream().map(UUID::toString).collect(Collectors.toList()));
             cfg.set("elapsedGameSeconds", elapsedGameSeconds);
             cfg.set("activeOverworld", activeOverworld != null ? activeOverworld.getName() : null);
+
+            // Прогресс спидранера (1.7.0)
+            cfg.set("progress.stage", speedrunnerProgressStage);
+            cfg.set("progress.enteredNether", runnerEnteredNether);
+            cfg.set("progress.achievedBlazeRods", achievedBlazeRods);
+            cfg.set("progress.achievedEnderPearls", achievedEnderPearls);
+            cfg.set("progress.enteredEnd", speedrunnerEnteredEnd);
+            cfg.set("progress.sawEndCrystals", sawEndCrystals);
 
             if (chosenStartLocation != null && chosenStartLocation.getWorld() != null) {
                 cfg.set("chosenStart.world", chosenStartLocation.getWorld().getName());
@@ -1321,6 +1652,13 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
             this.elapsedGameSeconds = cfg.getLong("elapsedGameSeconds", 0L);
 
+            this.speedrunnerProgressStage = cfg.getInt("progress.stage", 1);
+            this.runnerEnteredNether = cfg.getBoolean("progress.enteredNether", false);
+            this.achievedBlazeRods = cfg.getBoolean("progress.achievedBlazeRods", false);
+            this.achievedEnderPearls = cfg.getBoolean("progress.achievedEnderPearls", false);
+            this.speedrunnerEnteredEnd = cfg.getBoolean("progress.enteredEnd", false);
+            this.sawEndCrystals = cfg.getBoolean("progress.sawEndCrystals", false);
+
             if (cfg.contains("chosenStart.world")) {
                 World cw = Bukkit.getWorld(cfg.getString("chosenStart.world", "world"));
                 if (cw != null) {
@@ -1389,6 +1727,10 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
                 stopBossBar.setProgress(1.0);
             }
 
+            if (speedrunnerProgressStage > 0) {
+                updateProgressBossBar(shouldShowProgressToAll());
+            }
+
             disableLocatorBarEverywhere();
             updateSidebarScoreboard();
             getLogger().info("Состояние игры Manhunt восстановлено из saved_state.yml!");
@@ -1404,7 +1746,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     }
 
     // =========================================================================
-    // МЕХАНИКА ПАУЗЫ (/pause и /p) И ИСПРАВЛЕНИЕ ПЕРЕЗАХОДА ВО ВРЕМЯ ПАУЗЫ
+    // МЕХАНИКА ПАУЗЫ (/pause и /p)
     // =========================================================================
 
     private boolean handlePauseCommand(CommandSender sender, String[] args) {
@@ -1414,7 +1756,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         }
         Player player = (Player) sender;
 
-        if (gameState != GameState.IN_GAME) {
+        if (gameState != GameState.IN_GAME || dragonKilledPendingVictory) {
             player.sendMessage(ChatColor.RED + "Команду /pause можно использовать только во время активной игры!");
             return true;
         }
@@ -1486,7 +1828,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
             @Override
             public void run() {
-                if (gameState != GameState.IN_GAME || longTermStopped) {
+                if (gameState != GameState.IN_GAME || longTermStopped || dragonKilledPendingVictory) {
                     if (!longTermStopped) {
                         stopPauseImmediately(true);
                     }
@@ -1541,7 +1883,6 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         dispatchConsoleCommandSafe("tick freeze");
 
         savedEffectsDuringPause.clear();
-        PotionEffectType slowType = resolvePotionEffect("slowness", "SLOWNESS", "SLOW");
         int ticks = (pauseSeconds + 5) * 20;
 
         for (Player p : Bukkit.getOnlinePlayers()) {
@@ -1550,8 +1891,8 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             for (PotionEffect eff : copy) {
                 p.removePotionEffect(eff.getType());
             }
-            if (slowType != null) {
-                p.addPotionEffect(new PotionEffect(slowType, ticks, 250, false, false, false));
+            if (effectSlowness != null) {
+                p.addPotionEffect(new PotionEffect(effectSlowness, ticks, 250, false, false, false));
             }
             freezePlayerInPlaceSafely(p);
         }
@@ -1564,7 +1905,6 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             p.setFlySpeed(0.0f);
             p.setFallDistance(0.0f);
             p.setVelocity(new Vector(0, 0, 0));
-            // Разрешаем полёт и включаем зависание, чтобы сервер не кикал игроков в воздухе за "Flying is not enabled"
             p.setAllowFlight(true);
             p.setFlying(true);
         } catch (Throwable ignored) {
@@ -1617,11 +1957,10 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
                 p.setFlying(false);
                 p.setAllowFlight(false);
             }
-            PotionEffectType slowType = resolvePotionEffect("slowness", "SLOWNESS", "SLOW");
-            if (slowType != null) {
-                PotionEffect activeSlow = p.getPotionEffect(slowType);
+            if (effectSlowness != null) {
+                PotionEffect activeSlow = p.getPotionEffect(effectSlowness);
                 if (activeSlow != null && activeSlow.getAmplifier() >= 10) {
-                    p.removePotionEffect(slowType);
+                    p.removePotionEffect(effectSlowness);
                 }
             }
             Collection<PotionEffect> saved = savedEffectsDuringPause.remove(p.getUniqueId());
@@ -1644,14 +1983,54 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     }
 
     // =========================================================================
-    // 10-СЕКУНДНЫЙ ПОВТОР СМЕРТИ СПИДРАНЕРА (DEATH REPLAY / KILLCAM)
+    // ОПТИМИЗИРОВАННАЯ ЗАПИСЬ И ВОСПРОИЗВЕДЕНИЕ ПОВТОРОВ (СМЕРТЬ 10с / ПОБЕДА 20с)
     // =========================================================================
+
+    private Object getOrCachePlayerProfile(Player p) {
+        UUID uuid = p.getUniqueId();
+        Object cached = cachedPlayerProfiles.get(uuid);
+        if (cached != null) return cached;
+        if (cachedGetPlayerProfileMethod != null) {
+            try {
+                Object prof = cachedGetPlayerProfileMethod.invoke(p);
+                if (prof != null) {
+                    cachedPlayerProfiles.put(uuid, prof);
+                    return prof;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
+
+    private EquipmentSnapshot getOrUpdateEquipmentSnapshot(UUID uuid, EntityEquipment eq) {
+        EquipmentSnapshot prev = lastRecordedEquipment.get(uuid);
+        if (prev != null && prev.matchesLive(eq)) {
+            return prev;
+        }
+        EquipmentSnapshot fresh = new EquipmentSnapshot(eq);
+        lastRecordedEquipment.put(uuid, fresh);
+        return fresh;
+    }
+
+    private boolean isSkippedReplayEntity(Entity ent) {
+        if (ent instanceof Player || ent instanceof ArmorStand || isMannequinEntity(ent)) return true;
+        EntityType type = ent.getType();
+        String name = type.name();
+        return name.equals("EXPERIENCE_ORB")
+                || name.equals("AREA_EFFECT_CLOUD")
+                || name.equals("ITEM_FRAME")
+                || name.equals("GLOW_ITEM_FRAME")
+                || name.equals("PAINTING")
+                || name.equals("MARKER")
+                || name.endsWith("_DISPLAY");
+    }
 
     private void startReplayRecordingTask() {
         replayRecordingTask = new BukkitRunnable() {
             @Override
             public void run() {
-                if (gameState != GameState.IN_GAME || gamePaused || longTermStopped) {
+                if (gameState != GameState.IN_GAME || gamePaused || longTermStopped || dragonKilledPendingVictory) {
                     pendingBlockChangesThisTick.clear();
                     swungHandThisTick.clear();
                     hurtThisTick.clear();
@@ -1668,18 +2047,38 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
                 if (world == null) return;
 
                 ReplayFrame frame = new ReplayFrame();
+                double rSq = REPLAY_CAPTURE_RADIUS * REPLAY_CAPTURE_RADIUS;
 
                 for (Player p : world.getPlayers()) {
-                    if (p.getLocation().distanceSquared(center) <= REPLAY_CAPTURE_RADIUS * REPLAY_CAPTURE_RADIUS) {
-                        boolean swung = swungHandThisTick.contains(p.getUniqueId());
-                        boolean hurt = hurtThisTick.contains(p.getUniqueId());
-                        frame.players.add(new PlayerSnapshot(p, swung, hurt));
+                    if (p.getLocation().distanceSquared(center) <= rSq) {
+                        UUID uid = p.getUniqueId();
+                        boolean swung = swungHandThisTick.contains(uid);
+                        boolean hurt = hurtThisTick.contains(uid);
+                        Object prof = getOrCachePlayerProfile(p);
+                        EquipmentSnapshot eq = getOrUpdateEquipmentSnapshot(uid, p.getEquipment());
+                        frame.players.add(new PlayerSnapshot(p, prof, eq, swung, hurt));
                     }
                 }
 
+                int capturedEntities = 0;
+                boolean dragonCaptured = false;
                 for (Entity ent : world.getNearbyEntities(center, REPLAY_CAPTURE_RADIUS, REPLAY_CAPTURE_RADIUS, REPLAY_CAPTURE_RADIUS)) {
-                    if (ent instanceof Player || ent instanceof ArmorStand || isMannequinEntity(ent)) continue;
-                    frame.entities.add(new EntitySnapshot(ent));
+                    if (isSkippedReplayEntity(ent)) continue;
+                    boolean isDragon = ent instanceof EnderDragon;
+                    if (!isDragon && capturedEntities >= REPLAY_MAX_ENTITIES_PER_FRAME) continue;
+                    if (isDragon) dragonCaptured = true;
+                    EquipmentSnapshot eq = (ent instanceof LivingEntity)
+                            ? getOrUpdateEquipmentSnapshot(ent.getUniqueId(), ((LivingEntity) ent).getEquipment())
+                            : null;
+                    frame.entities.add(new EntitySnapshot(ent, eq));
+                    capturedEntities++;
+                }
+
+                // В Энде всегда захватываем дракона, даже если он дальше 32 блоков от спидранера
+                if (!dragonCaptured && world.getEnvironment() == World.Environment.THE_END) {
+                    for (EnderDragon dragon : world.getEntitiesByClass(EnderDragon.class)) {
+                        frame.entities.add(new EntitySnapshot(dragon, null));
+                    }
                 }
 
                 if (!pendingBlockChangesThisTick.isEmpty()) {
@@ -1691,26 +2090,36 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
                 hurtThisTick.clear();
 
                 replayFrames.addLast(frame);
-                while (replayFrames.size() > REPLAY_BUFFER_TICKS) {
+                while (replayFrames.size() > REPLAY_VICTORY_FRAMES) {
                     replayFrames.removeFirst();
                 }
             }
-        }.runTaskTimer(this, 1L, 1L);
+        }.runTaskTimer(this, REPLAY_RECORD_INTERVAL_TICKS, REPLAY_RECORD_INTERVAL_TICKS);
     }
 
     private void recordBlockChange(Block block, BlockData beforeData, BlockData afterData) {
-        if (gameState != GameState.IN_GAME || gamePaused || longTermStopped || block == null) return;
+        if (gameState != GameState.IN_GAME || gamePaused || longTermStopped || dragonKilledPendingVictory || block == null) return;
         Player runner = speedrunnerUuid != null ? Bukkit.getPlayer(speedrunnerUuid) : null;
         if (runner != null && runner.getWorld().equals(block.getWorld())) {
-            if (runner.getLocation().distanceSquared(block.getLocation()) <= 40.0 * 40.0) {
+            double dx = runner.getLocation().getX() - block.getX();
+            double dz = runner.getLocation().getZ() - block.getZ();
+            if (dx * dx + dz * dz <= 40.0 * 40.0) {
                 pendingBlockChangesThisTick.add(new BlockChangeRecord(BlockPos.of(block), beforeData, afterData));
             }
         }
     }
 
+    private boolean isReplayActive() {
+        return gameState == GameState.REPLAYING_DEATH || gameState == GameState.REPLAYING_VICTORY;
+    }
+
     private void startDeathReplayAndThenHuntersWin(Location deathLocation) {
-        if (gameState == GameState.REPLAYING_DEATH || gameState == GameState.ENDED) return;
+        if (isReplayActive() || gameState == GameState.ENDED || dragonKilledPendingVictory) return;
         stopPauseImmediately(false);
+        cancelAllEarlyEndPunishments();
+
+        // Показываем шкалу прогресса спидранера всем игрокам после его смерти
+        updateProgressBossBar(true);
 
         if (replayFrames.isEmpty() || deathLocation == null || deathLocation.getWorld() == null) {
             triggerHuntersWinFinal();
@@ -1718,7 +2127,10 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         }
 
         gameState = GameState.REPLAYING_DEATH;
-        final List<ReplayFrame> framesToPlay = new ArrayList<>(replayFrames);
+        // Берём последние 10 секунд (REPLAY_DEATH_FRAMES кадров)
+        List<ReplayFrame> allFrames = new ArrayList<>(replayFrames);
+        int startIdx = Math.max(0, allFrames.size() - REPLAY_DEATH_FRAMES);
+        final List<ReplayFrame> framesToPlay = new ArrayList<>(allFrames.subList(startIdx, allFrames.size()));
         replayFrames.clear();
 
         rollbackReplayBlocks(framesToPlay);
@@ -1740,7 +2152,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
         replayPlaybackTask = new BukkitRunnable() {
             int frameIndex = 0;
-            int pauseBetweenLoopsTicks = 0;
+            int pauseBetweenLoopsFrames = 0;
 
             @Override
             public void run() {
@@ -1751,9 +2163,9 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
                     return;
                 }
 
-                if (pauseBetweenLoopsTicks > 0) {
-                    pauseBetweenLoopsTicks--;
-                    if (pauseBetweenLoopsTicks == 0) {
+                if (pauseBetweenLoopsFrames > 0) {
+                    pauseBetweenLoopsFrames--;
+                    if (pauseBetweenLoopsFrames == 0) {
                         cleanupReplayEntities();
                         rollbackReplayBlocks(framesToPlay);
                         frameIndex = 0;
@@ -1762,17 +2174,161 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
                 }
 
                 if (frameIndex >= framesToPlay.size()) {
-                    // Показываем надпись "Hunters Wins!!" ровно один раз за игру
                     announceHuntersWinOnce();
-                    // Пауза 1.5 секунды в финальном кадре перед следующим циклом повтора
-                    pauseBetweenLoopsTicks = 30;
+                    pauseBetweenLoopsFrames = 15; // 15 * 2 тика = 1.5 сек пауза между циклами
                     return;
                 }
 
                 ReplayFrame frame = framesToPlay.get(frameIndex++);
                 renderReplayFrame(frame);
             }
-        }.runTaskTimer(this, 1L, 1L);
+        }.runTaskTimer(this, REPLAY_RECORD_INTERVAL_TICKS, REPLAY_RECORD_INTERVAL_TICKS);
+    }
+
+    // =========================================================================
+    // ПОВТОР ПОБЕДЫ СПИДРАНЕРА (20 СЕКУНД, ЗАПУСК ПОСЛЕ ОТКРЫТИЯ ПОРТАЛА ЭНДА)
+    // =========================================================================
+
+    private void handleDragonKilledSequence(Location dragonLoc) {
+        if (gameState != GameState.IN_GAME || dragonKilledPendingVictory) return;
+        dragonKilledPendingVictory = true;
+        stopPauseImmediately(false);
+        cancelAllEarlyEndPunishments();
+
+        // Фиксируем 8-й этап и показываем BossBar всем игрокам
+        advanceProgressStage(8);
+        updateProgressBossBar(true);
+
+        // Снимаем срез последних 20 секунд (до момента убийства дракона!)
+        pendingVictoryFrames = new ArrayList<>(replayFrames);
+        replayFrames.clear();
+
+        World endWorld = (dragonLoc != null && dragonLoc.getWorld() != null && dragonLoc.getWorld().getEnvironment() == World.Environment.THE_END)
+                ? dragonLoc.getWorld()
+                : getEndWorld();
+
+        if (endWorld == null) {
+            triggerSpeedrunnerWinDirect();
+            return;
+        }
+
+        int fountainY = getHighestSurfaceYIgnoringBarriers(endWorld, 0, 0);
+        Location endSpectatorLoc = new Location(endWorld, 0.5, Math.max(fountainY + 14.0, 70.0), 0.5, 0.0f, 35.0f);
+        lastReplaySpectatorLoc = endSpectatorLoc;
+
+        // Игроков, находившихся в других измерениях в момент убийства, телепортируем в Энд в спектаторах
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            if (!p.getWorld().equals(endWorld)) {
+                p.setGlowing(false);
+                restorePlayerMovement(p);
+                p.setGameMode(GameMode.SPECTATOR);
+                p.teleport(endSpectatorLoc);
+                p.sendMessage(ChatColor.GOLD + "[Manhunt] " + ChatColor.GREEN
+                        + "Дракон повержен! Вы перенесены в Энд для просмотра повтора победы.");
+            }
+        }
+
+        Bukkit.broadcastMessage(ChatColor.GOLD + "[Manhunt] " + ChatColor.GREEN
+                + "Эндер-дракон повержен! Повтор победы (20 сек.) начнётся сразу после открытия портала в верхний мир...");
+
+        if (portalOpenWaitTask != null) {
+            portalOpenWaitTask.cancel();
+        }
+        portalOpenWaitTask = new BukkitRunnable() {
+            int checks = 0;
+
+            @Override
+            public void run() {
+                if (!dragonKilledPendingVictory || gameState != GameState.IN_GAME) {
+                    this.cancel();
+                    portalOpenWaitTask = null;
+                    return;
+                }
+                checks++;
+                if (isEndExitPortalOpen(endWorld) || checks >= 60) { // до 15 сек страховка
+                    this.cancel();
+                    portalOpenWaitTask = null;
+                    startVictoryReplayLoop(endSpectatorLoc);
+                }
+            }
+        }.runTaskTimer(this, 5L, 5L);
+    }
+
+    private boolean isEndExitPortalOpen(World endWorld) {
+        if (endWorld == null) return false;
+        for (int y = 45; y <= 105; y++) {
+            if (endWorld.getBlockAt(1, y, 0).getType() == Material.END_PORTAL
+                    || endWorld.getBlockAt(-1, y, 0).getType() == Material.END_PORTAL
+                    || endWorld.getBlockAt(0, y, 1).getType() == Material.END_PORTAL) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void startVictoryReplayLoop(Location spectatorViewLoc) {
+        if (gameState == GameState.REPLAYING_VICTORY || gameState == GameState.ENDED) return;
+
+        final List<ReplayFrame> framesToPlay = pendingVictoryFrames != null ? pendingVictoryFrames : Collections.emptyList();
+        pendingVictoryFrames = null;
+
+        if (framesToPlay.isEmpty() || spectatorViewLoc == null || spectatorViewLoc.getWorld() == null) {
+            triggerSpeedrunnerWinDirect();
+            return;
+        }
+
+        gameState = GameState.REPLAYING_VICTORY;
+        lastReplaySpectatorLoc = spectatorViewLoc;
+        updateProgressBossBar(true);
+
+        rollbackReplayBlocks(framesToPlay);
+
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            p.setGlowing(false);
+            restorePlayerMovement(p);
+            p.setGameMode(GameMode.SPECTATOR);
+            p.teleport(spectatorViewLoc);
+            p.sendTitle(ChatColor.GOLD + "ПОВТОР ПОБЕДЫ", ChatColor.YELLOW + "Последние 20 секунд до убийства дракона", 5, 50, 10);
+        }
+        Bukkit.broadcastMessage(ChatColor.GOLD + "[Manhunt] " + ChatColor.GREEN
+                + "Портал открыт! Воспроизведение зацикленного 20-секундного повтора победы спидранера...");
+        Bukkit.broadcastMessage(ChatColor.GRAY + "Повтор будет крутиться до ввода команды /manhunt game end.");
+
+        cleanupReplayEntities();
+
+        replayPlaybackTask = new BukkitRunnable() {
+            int frameIndex = 0;
+            int pauseBetweenLoopsFrames = 0;
+
+            @Override
+            public void run() {
+                if (gameState != GameState.REPLAYING_VICTORY) {
+                    this.cancel();
+                    replayPlaybackTask = null;
+                    cleanupReplayEntities();
+                    return;
+                }
+
+                if (pauseBetweenLoopsFrames > 0) {
+                    pauseBetweenLoopsFrames--;
+                    if (pauseBetweenLoopsFrames == 0) {
+                        cleanupReplayEntities();
+                        rollbackReplayBlocks(framesToPlay);
+                        frameIndex = 0;
+                    }
+                    return;
+                }
+
+                if (frameIndex >= framesToPlay.size()) {
+                    announceSpeedrunnerWinOnce();
+                    pauseBetweenLoopsFrames = 15;
+                    return;
+                }
+
+                ReplayFrame frame = framesToPlay.get(frameIndex++);
+                renderReplayFrame(frame);
+            }
+        }.runTaskTimer(this, REPLAY_RECORD_INTERVAL_TICKS, REPLAY_RECORD_INTERVAL_TICKS);
     }
 
     private void rollbackReplayBlocks(List<ReplayFrame> framesToPlay) {
@@ -1833,33 +2389,33 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             }
 
             EntityEquipment eq = clone.getEquipment();
-            if (eq != null) {
+            if (eq != null && snap.equipment != null) {
                 if (clone instanceof ArmorStand) {
-                    if (snap.helmet != null && snap.helmet.getType() != Material.AIR) {
-                        eq.setHelmet(snap.helmet);
+                    if (snap.equipment.helmet != null && snap.equipment.helmet.getType() != Material.AIR) {
+                        eq.setHelmet(snap.equipment.helmet);
                     } else {
                         eq.setHelmet(getOrCreatePlayerSkull(snap.uuid, snap.name));
                     }
                 } else {
-                    eq.setHelmet(snap.helmet);
+                    eq.setHelmet(snap.equipment.helmet);
                 }
-                eq.setChestplate(snap.chestplate);
-                eq.setLeggings(snap.leggings);
-                eq.setBoots(snap.boots);
-                eq.setItemInMainHand(snap.mainHand);
-                eq.setItemInOffHand(snap.offHand);
+                eq.setChestplate(snap.equipment.chestplate);
+                eq.setLeggings(snap.equipment.leggings);
+                eq.setBoots(snap.equipment.boots);
+                eq.setItemInMainHand(snap.equipment.mainHand);
+                eq.setItemInOffHand(snap.equipment.offHand);
             }
 
-            // Красная подсветка для манекена спидранера
             if (speedrunnerUuid != null && speedrunnerUuid.equals(snap.uuid)) {
                 applyRedGlowToEntity(clone);
             }
 
             if (snap.hurt) {
-                try {
-                    Method playHurt = clone.getClass().getMethod("playHurtAnimation", float.class);
-                    playHurt.invoke(clone, 0.0f);
-                } catch (Throwable ignored) {
+                if (cachedPlayHurtMethod != null) {
+                    try {
+                        cachedPlayHurtMethod.invoke(clone, 0.0f);
+                    } catch (Throwable ignored) {
+                    }
                 }
                 for (Player viewer : Bukkit.getOnlinePlayers()) {
                     playSoundSafe(viewer, SOUND_PLAYER_HURT, 1.0f, 1.0f);
@@ -1898,17 +2454,21 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
                         clone.setGravity(false);
                         clone.setInvulnerable(true);
                         clone.setVelocity(new Vector(0, 0, 0));
-                        if (clone instanceof Mob) {
+                        if (clone instanceof EnderDragon) {
+                            EnderDragon d = (EnderDragon) clone;
+                            d.setAI(false);
+                            d.setPhase(EnderDragon.Phase.HOVER);
+                        } else if (clone instanceof Mob) {
                             ((Mob) clone).setAI(false);
                         }
-                        if (clone instanceof LivingEntity) {
+                        if (clone instanceof LivingEntity && es.equipment != null) {
                             EntityEquipment eq = ((LivingEntity) clone).getEquipment();
                             if (eq != null) {
-                                eq.setHelmet(es.helmet);
-                                eq.setChestplate(es.chestplate);
-                                eq.setLeggings(es.leggings);
-                                eq.setBoots(es.boots);
-                                eq.setItemInMainHand(es.mainHand);
+                                eq.setHelmet(es.equipment.helmet);
+                                eq.setChestplate(es.equipment.chestplate);
+                                eq.setLeggings(es.equipment.leggings);
+                                eq.setBoots(es.equipment.boots);
+                                eq.setItemInMainHand(es.equipment.mainHand);
                             }
                         }
                     }
@@ -1980,14 +2540,12 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     }
 
     private void configureMannequinViaReflection(LivingEntity mannequin, PlayerSnapshot snap) {
-        // 1. Делаем манекен неподвижным (setImmovable(true))
         try {
             Method setImmovable = mannequin.getClass().getMethod("setImmovable", boolean.class);
             setImmovable.invoke(mannequin, true);
         } catch (Throwable ignored) {
         }
 
-        // 2. Убираем стандартную подпись "NPC" под ником манекена
         try {
             Class<?> componentClass = Class.forName("net.kyori.adventure.text.Component");
             Method setDesc = mannequin.getClass().getMethod("setDescription", componentClass);
@@ -2000,7 +2558,6 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             }
         }
 
-        // 3. Применяем реальный скин игрока к манекену (Paper 26.3 ResolvableProfile или Spigot PlayerProfile)
         if (snap.playerProfile != null) {
             boolean applied = false;
             try {
@@ -2138,7 +2695,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     }
 
     // =========================================================================
-    // SCOREBOARD СПРАВА И ТАЙМЕР ИГРЫ (С УСЛОВИЕМ IMPOSSIBLE 4 ЧАСА)
+    // ОПТИМИЗИРОВАННЫЙ SCOREBOARD (ДИФФЕРЕНЦИАЛЬНОЕ ОБНОВЛЕНИЕ) И ТАЙМЕР
     // =========================================================================
 
     private void startScoreboardAndTimerTask() {
@@ -2160,7 +2717,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
                     }
                 }
 
-                if (gameState == GameState.IN_GAME && !gamePaused && !longTermStopped) {
+                if (gameState == GameState.IN_GAME && !gamePaused && !longTermStopped && !dragonKilledPendingVictory) {
                     elapsedGameSeconds++;
 
                     if (selectedDifficulty == DifficultyMode.IMPOSSIBLE
@@ -2186,35 +2743,56 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         if (!scoreboardActive || Bukkit.getScoreboardManager() == null) return;
         try {
             Scoreboard board = Bukkit.getScoreboardManager().getMainScoreboard();
+            Objective obj = board.getObjective(OBJECTIVE_SIDEBAR);
 
-            Objective oldObj = board.getObjective(OBJECTIVE_SIDEBAR);
-            if (oldObj != null) {
-                oldObj.unregister();
+            if (obj == null) {
+                obj = board.registerNewObjective(
+                        OBJECTIVE_SIDEBAR,
+                        "dummy",
+                        ChatColor.GOLD + "" + ChatColor.BOLD + "✦ "
+                                + ChatColor.RED + ChatColor.BOLD + "ᴀꜱᴏɴꜱꜱꜱ "
+                                + ChatColor.BLUE + ChatColor.BOLD + "ᴍᴀɴʜᴜɴᴛ"
+                                + ChatColor.GOLD + ChatColor.BOLD + " ✦"
+                );
+                obj.setDisplaySlot(DisplaySlot.SIDEBAR);
+                sbStaticLinesInitialized = false;
+                lastSbDiffLine = null;
+                lastSbRunnerLine = null;
+                lastSbHuntersLine = null;
+                lastSbTimerLine = null;
             }
 
-            Objective obj = board.registerNewObjective(
-                    OBJECTIVE_SIDEBAR,
-                    "dummy",
-                    ChatColor.GOLD + "" + ChatColor.BOLD + "✦ "
-                            + ChatColor.RED + ChatColor.BOLD + "ᴀꜱᴏɴꜱꜱꜱ "
-                            + ChatColor.BLUE + ChatColor.BOLD + "ᴍᴀɴʜᴜɴᴛ"
-                            + ChatColor.GOLD + ChatColor.BOLD + " ✦"
-            );
-            obj.setDisplaySlot(DisplaySlot.SIDEBAR);
+            if (!sbStaticLinesInitialized) {
+                obj.getScore(ChatColor.DARK_GRAY + "====================").setScore(7);
+                obj.getScore(ChatColor.DARK_GRAY + "====================§r").setScore(4);
+                obj.getScore(ChatColor.DARK_GRAY + "====================§7").setScore(2);
+                obj.getScore(ChatColor.GOLD + "/manhunt info - информация о моде").setScore(1);
+                sbStaticLinesInitialized = true;
+            }
 
             String diffText = selectedDifficulty != null
                     ? selectedDifficulty.getColoredDisplayName()
                     : ChatColor.GRAY + "Не выбран";
+            String newDiffLine = ChatColor.WHITE + "Сложность: " + diffText;
+            if (!newDiffLine.equals(lastSbDiffLine)) {
+                if (lastSbDiffLine != null) board.resetScores(lastSbDiffLine);
+                obj.getScore(newDiffLine).setScore(8);
+                lastSbDiffLine = newDiffLine;
+            }
 
-            String runnerName = "Не выбран";
-            if (speedrunnerUuid != null) {
-                Player sr = Bukkit.getPlayer(speedrunnerUuid);
-                if (sr != null) {
-                    runnerName = sr.getName();
-                } else {
-                    runnerName = Bukkit.getOfflinePlayer(speedrunnerUuid).getName();
-                    if (runnerName == null) runnerName = "Выбран";
-                }
+            String runnerName = speedrunnerUuid != null ? resolveSpeedrunnerName() : "Не выбран";
+            String newRunnerLine = ChatColor.WHITE + "Спидранер: " + ChatColor.RED + runnerName;
+            if (!newRunnerLine.equals(lastSbRunnerLine)) {
+                if (lastSbRunnerLine != null) board.resetScores(lastSbRunnerLine);
+                obj.getScore(newRunnerLine).setScore(6);
+                lastSbRunnerLine = newRunnerLine;
+            }
+
+            String newHuntersLine = ChatColor.WHITE + "Охотники: " + ChatColor.BLUE + hunterUuids.size();
+            if (!newHuntersLine.equals(lastSbHuntersLine)) {
+                if (lastSbHuntersLine != null) board.resetScores(lastSbHuntersLine);
+                obj.getScore(newHuntersLine).setScore(5);
+                lastSbHuntersLine = newHuntersLine;
             }
 
             String timerLabel;
@@ -2227,25 +2805,17 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
                 timerLabel = ChatColor.YELLOW + "Время: ";
                 timerValue = ChatColor.GREEN + formatHhMmSs(elapsedGameSeconds);
             }
-
-            List<String> lines = Arrays.asList(
-                    ChatColor.WHITE + "Сложность: " + diffText,
-                    ChatColor.DARK_GRAY + "====================",
-                    ChatColor.WHITE + "Спидранер: " + ChatColor.RED + runnerName,
-                    ChatColor.WHITE + "Охотники: " + ChatColor.BLUE + hunterUuids.size(),
-                    ChatColor.DARK_GRAY + "====================§r",
-                    timerLabel + timerValue,
-                    ChatColor.DARK_GRAY + "====================§7",
-                    ChatColor.GOLD + "/manhunt info - информация о моде"
-            );
-
-            int score = lines.size();
-            for (String line : lines) {
-                obj.getScore(line).setScore(score--);
+            String newTimerLine = timerLabel + timerValue;
+            if (!newTimerLine.equals(lastSbTimerLine)) {
+                if (lastSbTimerLine != null) board.resetScores(lastSbTimerLine);
+                obj.getScore(newTimerLine).setScore(3);
+                lastSbTimerLine = newTimerLine;
             }
 
             for (Player p : Bukkit.getOnlinePlayers()) {
-                p.setScoreboard(board);
+                if (p.getScoreboard() != board) {
+                    p.setScoreboard(board);
+                }
             }
         } catch (Throwable t) {
             getLogger().warning("Ошибка обновления Scoreboard: " + t.getMessage());
@@ -2254,6 +2824,11 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
     private void clearSidebarScoreboard() {
         scoreboardActive = false;
+        sbStaticLinesInitialized = false;
+        lastSbDiffLine = null;
+        lastSbRunnerLine = null;
+        lastSbHuntersLine = null;
+        lastSbTimerLine = null;
         try {
             if (Bukkit.getScoreboardManager() == null) return;
             Scoreboard board = Bukkit.getScoreboardManager().getMainScoreboard();
@@ -2357,7 +2932,6 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         }
         dispatchInWorldCommand(overworld, "setworldspawn 0 " + boxSpawn.getBlockY() + " 0");
 
-        PotionEffectType saturationType = resolvePotionEffect("saturation", "SATURATION");
         for (Player p : Bukkit.getOnlinePlayers()) {
             p.setGameMode(GameMode.SURVIVAL);
             p.setFallDistance(0f);
@@ -2365,18 +2939,17 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             setPlayerRespawnPoint(p, boxSpawn);
             p.setFoodLevel(20);
             p.setSaturation(20f);
-            if (saturationType != null) {
-                p.addPotionEffect(new PotionEffect(saturationType, 20 * 60 * 60 * 24, 255, false, false, false));
+            if (effectSaturation != null) {
+                p.addPotionEffect(new PotionEffect(effectSaturation, 20 * 60 * 60 * 24, 255, false, false, false));
             }
         }
     }
 
     @SuppressWarnings("deprecation")
     private void applyActiveGameWorldRules() {
-        PotionEffectType saturationType = resolvePotionEffect("saturation", "SATURATION");
         for (Player p : Bukkit.getOnlinePlayers()) {
-            if (saturationType != null) {
-                p.removePotionEffect(saturationType);
+            if (effectSaturation != null) {
+                p.removePotionEffect(effectSaturation);
             }
         }
 
@@ -2438,11 +3011,12 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
     @SuppressWarnings("deprecation")
     private void setPlayerRespawnPoint(Player player, Location location) {
-        try {
-            Method setRespawn = player.getClass().getMethod("setRespawnLocation", Location.class, boolean.class);
-            setRespawn.invoke(player, location, true);
-            return;
-        } catch (Throwable ignored) {
+        if (cachedSetRespawnLocationMethod != null) {
+            try {
+                cachedSetRespawnLocationMethod.invoke(player, location, true);
+                return;
+            } catch (Throwable ignored) {
+            }
         }
         try {
             player.setBedSpawnLocation(location, true);
@@ -2465,7 +3039,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     }
 
     // =========================================================================
-    // ЭТАП 1: УПРАВЛЕНИЕ ПОДГОТОВКОЙ И РОЛЯМИ (С АВТОФИЛЬТРАЦИЕЙ МИРА)
+    // ЭТАП 1: УПРАВЛЕНИЕ ПОДГОТОВКОЙ И РОЛЯМИ
     // =========================================================================
 
     private boolean isPreparationStage() {
@@ -2473,6 +3047,12 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
                 || gameState == GameState.DIFFICULTY_SELECTED
                 || gameState == GameState.PICKING_PLACE
                 || gameState == GameState.WAITING_READY;
+    }
+
+    private boolean isBeforeGameStart() {
+        return isPreparationStage()
+                || gameState == GameState.COUNTDOWN
+                || gameState == GameState.PRE_HIT_WAIT;
     }
 
     private void startPreparePhase(CommandSender sender) {
@@ -2498,7 +3078,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         Bukkit.broadcastMessage(ChatColor.GOLD + "=============================================");
         Bukkit.broadcastMessage(ChatColor.GREEN + "Подготовка к Manhunt начата!");
         Bukkit.broadcastMessage(ChatColor.AQUA + "Все игроки перенесены в коробку ожидания (0, 250, 0).");
-        Bukkit.broadcastMessage(ChatColor.GRAY + "Мир проверен (без океана у 0:0), ПВП и голод выключены.");
+        Bukkit.broadcastMessage(ChatColor.GRAY + "Мир проверен (без океана у 0:0), ПВП, ломание блоков и голод выключены.");
         Bukkit.broadcastMessage(ChatColor.YELLOW + "Администратор должен назначить спидранера и охотников:");
         Bukkit.broadcastMessage(ChatColor.GRAY + "• /manhunt speedruner add <Игрок>");
         Bukkit.broadcastMessage(ChatColor.GRAY + "• /manhunt hunter add <Игрок>");
@@ -2543,9 +3123,8 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
         resetPlayerHealthAndMode(target);
         if (isPreparationStage()) {
-            PotionEffectType sat = resolvePotionEffect("saturation", "SATURATION");
-            if (sat != null) {
-                target.addPotionEffect(new PotionEffect(sat, 20 * 60 * 60 * 24, 255, false, false, false));
+            if (effectSaturation != null) {
+                target.addPotionEffect(new PotionEffect(effectSaturation, 20 * 60 * 60 * 24, 255, false, false, false));
             }
             if (chosenStartLocation != null) {
                 target.teleport(chosenStartLocation);
@@ -2603,11 +3182,17 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     @SuppressWarnings("deprecation")
     private void endGameCleanup(CommandSender sender) {
         cancelCountdown();
+        cancelAllEarlyEndPunishments();
+        if (portalOpenWaitTask != null) {
+            portalOpenWaitTask.cancel();
+            portalOpenWaitTask = null;
+        }
         if (replayPlaybackTask != null) {
             replayPlaybackTask.cancel();
             replayPlaybackTask = null;
         }
         cleanupReplayEntities();
+        resetSpeedrunnerProgress();
         longTermStopped = false;
         if (stopBossBar != null) {
             stopBossBar.removeAll();
@@ -2644,7 +3229,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             restorePlayerMovement(p);
             removePlayerFromScoreboardTeam(p);
             removeHunterCompass(p);
-            for (PotionEffect effect : p.getActivePotionEffects()) {
+            for (PotionEffect effect : new ArrayList<>(p.getActivePotionEffects())) {
                 p.removePotionEffect(effect.getType());
             }
             setPlayerMaxHealth(p, 20.0);
@@ -2655,6 +3240,9 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         }
 
         huntersWinAnnouncedThisGame = false;
+        victoryWinAnnouncedThisGame = false;
+        dragonKilledPendingVictory = false;
+        pendingVictoryFrames = null;
         lastReplaySpectatorLoc = null;
         speedrunnerUuid = null;
         hunterUuids.clear();
@@ -2662,11 +3250,13 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         selectedDifficulty = null;
         chosenStartLocation = null;
         lastRunnerLocations.clear();
+        lastCompassTargetPerHunter.clear();
         trackedRunnerEffects.clear();
         runnerOverworldPortalBlocks.clear();
         runnerInitialNetherPortalBlocks.clear();
         runnerInitialNetherPortalCenter = null;
         replayFrames.clear();
+        lastRecordedEquipment.clear();
         frozenLocationsDuringStop.clear();
         elapsedGameSeconds = 0L;
         pauseCooldownEndMillis = 0L;
@@ -2728,8 +3318,6 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         }
         dispatchInWorldCommand(world, "setworldspawn " + blockX + " " + topY + " " + blockZ);
 
-        PotionEffectType saturationType = resolvePotionEffect("saturation", "SATURATION");
-
         for (Player p : Bukkit.getOnlinePlayers()) {
             p.setFallDistance(0f);
             p.teleport(chosenStartLocation);
@@ -2740,8 +3328,8 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
                 p.setHealth(20.0);
                 p.setFoodLevel(20);
             }
-            if (saturationType != null) {
-                p.addPotionEffect(new PotionEffect(saturationType, 20 * 60 * 60 * 24, 255, false, false, false));
+            if (effectSaturation != null) {
+                p.addPotionEffect(new PotionEffect(effectSaturation, 20 * 60 * 60 * 24, 255, false, false, false));
             }
         }
 
@@ -2873,7 +3461,6 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         readyPlayers.clear();
         removeWaitingBox();
 
-        // Включаем PvP, чтобы спидранер мог ударить любого игрока и запустить игру
         for (World w : Bukkit.getWorlds()) {
             try {
                 w.setPVP(true);
@@ -2888,7 +3475,6 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             playSoundSafe(p, SOUND_LEVELUP, 1.0f, 1.0f);
         }
 
-        // Дополнительные 30 секунд до автоматического старта, если спидранер никого не ударит
         preHitWaitTask = new BukkitRunnable() {
             @Override
             public void run() {
@@ -2919,15 +3505,26 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     private void beginActiveGame() {
         if (gameState == GameState.IN_GAME) return;
         cancelPreHitWait();
+        cancelAllEarlyEndPunishments();
         gameState = GameState.IN_GAME;
         elapsedGameSeconds = 0L;
         pauseCooldownEndMillis = 0L;
         combatCooldownEndMillis = 0L;
+        dragonKilledPendingVictory = false;
+        victoryWinAnnouncedThisGame = false;
+        huntersWinAnnouncedThisGame = false;
+        pendingVictoryFrames = null;
         runnerOverworldPortalBlocks.clear();
         runnerInitialNetherPortalBlocks.clear();
         runnerInitialNetherPortalCenter = null;
         replayFrames.clear();
         pendingBlockChangesThisTick.clear();
+        lastCompassTargetPerHunter.clear();
+        lastRecordedEquipment.clear();
+
+        // Инициализация шкалы прогресса спидранера (Этап 1 - Начало)
+        resetSpeedrunnerProgress();
+        advanceProgressStage(1);
 
         removeWaitingBox();
         applyActiveGameWorldRules();
@@ -2983,40 +3580,36 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         trackedRunnerEffects.clear();
         int hunterCount = Math.max(1, hunterUuids.size());
 
-        PotionEffectType speedType = resolvePotionEffect("speed", "SPEED");
-        PotionEffectType strengthType = resolvePotionEffect("strength", "STRENGTH", "INCREASE_DAMAGE");
-        PotionEffectType regenType = resolvePotionEffect("regeneration", "REGENERATION");
-
         List<PotionEffect> effectsToAdd = new ArrayList<>();
 
         switch (difficulty) {
             case EASY:
-                if (speedType != null) {
-                    effectsToAdd.add(new PotionEffect(speedType, 20 * 60 * hunterCount, 4, false, true, true));
+                if (effectSpeed != null) {
+                    effectsToAdd.add(new PotionEffect(effectSpeed, 20 * 60 * hunterCount, 4, false, true, true));
                 }
-                if (strengthType != null) {
-                    effectsToAdd.add(new PotionEffect(strengthType, 20 * 600 * hunterCount, 1, false, true, true));
+                if (effectStrength != null) {
+                    effectsToAdd.add(new PotionEffect(effectStrength, 20 * 600 * hunterCount, 1, false, true, true));
                 }
-                if (regenType != null) {
-                    effectsToAdd.add(new PotionEffect(regenType, 20 * 900 * hunterCount, 1, false, true, true));
+                if (effectRegen != null) {
+                    effectsToAdd.add(new PotionEffect(effectRegen, 20 * 900 * hunterCount, 1, false, true, true));
                 }
                 break;
 
             case MEDIUM:
-                if (speedType != null) {
-                    effectsToAdd.add(new PotionEffect(speedType, 20 * 30 * hunterCount, 4, false, true, true));
+                if (effectSpeed != null) {
+                    effectsToAdd.add(new PotionEffect(effectSpeed, 20 * 30 * hunterCount, 4, false, true, true));
                 }
-                if (strengthType != null) {
-                    effectsToAdd.add(new PotionEffect(strengthType, 20 * 300 * hunterCount, 0, false, true, true));
+                if (effectStrength != null) {
+                    effectsToAdd.add(new PotionEffect(effectStrength, 20 * 300 * hunterCount, 0, false, true, true));
                 }
-                if (regenType != null) {
-                    effectsToAdd.add(new PotionEffect(regenType, 20 * 300 * hunterCount, 1, false, true, true));
+                if (effectRegen != null) {
+                    effectsToAdd.add(new PotionEffect(effectRegen, 20 * 300 * hunterCount, 1, false, true, true));
                 }
                 break;
 
             case HARD:
-                if (speedType != null) {
-                    effectsToAdd.add(new PotionEffect(speedType, 20 * 15 * hunterCount, 4, false, true, true));
+                if (effectSpeed != null) {
+                    effectsToAdd.add(new PotionEffect(effectSpeed, 20 * 15 * hunterCount, 4, false, true, true));
                 }
                 break;
 
@@ -3056,7 +3649,8 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         gameLoopTask = new BukkitRunnable() {
             @Override
             public void run() {
-                if (gameState != GameState.IN_GAME && gameState != GameState.WAITING_READY && gameState != GameState.COUNTDOWN && gameState != GameState.PRE_HIT_WAIT) {
+                if (gameState != GameState.IN_GAME && gameState != GameState.WAITING_READY
+                        && gameState != GameState.COUNTDOWN && gameState != GameState.PRE_HIT_WAIT) {
                     return;
                 }
                 if (gamePaused || longTermStopped) {
@@ -3067,13 +3661,17 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
                 if (runner != null && runner.isOnline() && !runner.isDead()) {
                     lastRunnerLocations.put(runner.getWorld().getEnvironment(), runner.getLocation().clone());
 
-                    if (gameState == GameState.IN_GAME && !trackedRunnerEffects.isEmpty()) {
-                        Iterator<PotionEffectType> it = trackedRunnerEffects.iterator();
-                        while (it.hasNext()) {
-                            PotionEffectType type = it.next();
-                            if (!runner.hasPotionEffect(type)) {
-                                it.remove();
-                                announceEffectExpired(type);
+                    if (gameState == GameState.IN_GAME) {
+                        checkSpeedrunnerProgress(runner);
+
+                        if (!trackedRunnerEffects.isEmpty()) {
+                            Iterator<PotionEffectType> it = trackedRunnerEffects.iterator();
+                            while (it.hasNext()) {
+                                PotionEffectType type = it.next();
+                                if (!runner.hasPotionEffect(type)) {
+                                    it.remove();
+                                    announceEffectExpired(type);
+                                }
                             }
                         }
                     }
@@ -3091,6 +3689,17 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
             Location targetLoc = resolveCompassTargetForHunter(hunter, runner);
             if (targetLoc == null) continue;
+
+            // Оптимизация: не переписываем CompassMeta, если блок цели не изменился
+            Location prevTarget = lastCompassTargetPerHunter.get(hunterId);
+            if (prevTarget != null
+                    && prevTarget.getWorld() == targetLoc.getWorld()
+                    && prevTarget.getBlockX() == targetLoc.getBlockX()
+                    && prevTarget.getBlockY() == targetLoc.getBlockY()
+                    && prevTarget.getBlockZ() == targetLoc.getBlockZ()) {
+                continue;
+            }
+            lastCompassTargetPerHunter.put(hunterId, targetLoc.clone());
 
             hunter.setCompassTarget(targetLoc);
 
@@ -3213,12 +3822,20 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
     private boolean isLocationTouchingNetherPortal(Location loc) {
         if (loc == null || loc.getWorld() == null) return false;
-        double[] offsets = {-0.35, 0.0, 0.35};
-        for (double ox : offsets) {
-            for (double oz : offsets) {
-                for (double oy = 0.0; oy <= 1.5; oy += 0.75) {
-                    Block b = loc.clone().add(ox, oy, oz).getBlock();
-                    if (b.getType() == Material.NETHER_PORTAL) {
+        World w = loc.getWorld();
+        double lx = loc.getX();
+        double ly = loc.getY();
+        double lz = loc.getZ();
+        int minX = Location.locToBlock(lx - 0.35);
+        int maxX = Location.locToBlock(lx + 0.35);
+        int minZ = Location.locToBlock(lz - 0.35);
+        int maxZ = Location.locToBlock(lz + 0.35);
+        int minY = Location.locToBlock(ly);
+        int maxY = Location.locToBlock(ly + 1.5);
+        for (int bx = minX; bx <= maxX; bx++) {
+            for (int bz = minZ; bz <= maxZ; bz++) {
+                for (int by = minY; by <= maxY; by++) {
+                    if (w.getBlockAt(bx, by, bz).getType() == Material.NETHER_PORTAL) {
                         return true;
                     }
                 }
@@ -3279,12 +3896,12 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     }
 
     // =========================================================================
-    // СОБЫТИЯ ИГРЫ, СХВАТКИ, ПОРТАЛОВ, ПОВТОРА И ЗАМОРОЗКИ (LISTENERS)
+    // СОБЫТИЯ ИГРЫ (LISTENERS)
     // =========================================================================
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onPlayerArmSwing(PlayerAnimationEvent event) {
-        if (gameState == GameState.IN_GAME && !gamePaused && !longTermStopped) {
+        if (gameState == GameState.IN_GAME && !gamePaused && !longTermStopped && !dragonKilledPendingVictory) {
             swungHandThisTick.add(event.getPlayer().getUniqueId());
         }
     }
@@ -3298,19 +3915,23 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onPlayerMove(PlayerMoveEvent event) {
-        Player player = event.getPlayer();
         Location from = event.getFrom();
         Location to = event.getTo();
         if (to == null) return;
+
+        // Оптимизация: ранний выход при простом повороте головы без изменения координат
+        if (from.getX() == to.getX() && from.getY() == to.getY() && from.getZ() == to.getZ()) {
+            return;
+        }
+
+        Player player = event.getPlayer();
 
         if (gamePaused || longTermStopped) {
             player.setFallDistance(0.0f);
             if (!player.getAllowFlight()) {
                 freezePlayerInPlaceSafely(player);
             }
-            if (from.getX() != to.getX() || from.getY() != to.getY() || from.getZ() != to.getZ()) {
-                event.setTo(from);
-            }
+            event.setTo(from);
             return;
         }
 
@@ -3353,7 +3974,11 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
                     return;
                 }
 
-                lastRunnerLocations.put(world.getEnvironment(), to.clone());
+                if (from.getBlockX() != to.getBlockX()
+                        || from.getBlockY() != to.getBlockY()
+                        || from.getBlockZ() != to.getBlockZ()) {
+                    lastRunnerLocations.put(world.getEnvironment(), to.clone());
+                }
             }
         }
     }
@@ -3441,25 +4066,41 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             if (current.getWorld() != null) {
                 lastRunnerLocations.put(current.getWorld().getEnvironment(), current.clone());
 
-                if (gameState == GameState.IN_GAME
-                        && current.getWorld().getEnvironment() == World.Environment.NETHER
-                        && runnerInitialNetherPortalBlocks.isEmpty()) {
-                    runnerInitialNetherPortalCenter = current.clone();
-                    collectPortalBlocksAround(current, 6, runnerInitialNetherPortalBlocks);
-                    Bukkit.getScheduler().runTaskLater(this, () -> {
-                        Player runner = Bukkit.getPlayer(speedrunnerUuid);
-                        if (runner != null && runner.getWorld().getEnvironment() == World.Environment.NETHER) {
-                            collectPortalBlocksAround(runner.getLocation(), 6, runnerInitialNetherPortalBlocks);
+                if (gameState == GameState.IN_GAME) {
+                    World.Environment env = current.getWorld().getEnvironment();
+                    if (env == World.Environment.NETHER) {
+                        runnerEnteredNether = true;
+                        advanceProgressStage(2);
+                        if (runnerInitialNetherPortalBlocks.isEmpty()) {
+                            runnerInitialNetherPortalCenter = current.clone();
+                            collectPortalBlocksAround(current, 6, runnerInitialNetherPortalBlocks);
+                            Bukkit.getScheduler().runTaskLater(this, () -> {
+                                Player runner = Bukkit.getPlayer(speedrunnerUuid);
+                                if (runner != null && runner.getWorld().getEnvironment() == World.Environment.NETHER) {
+                                    collectPortalBlocksAround(runner.getLocation(), 6, runnerInitialNetherPortalBlocks);
+                                }
+                            }, 3L);
                         }
-                    }, 3L);
+                    } else if (env == World.Environment.THE_END) {
+                        speedrunnerEnteredEnd = true;
+                        advanceProgressStage(6);
+                    } else if (env == World.Environment.NORMAL) {
+                        checkSpeedrunnerProgress(player);
+                    }
                 }
             }
+        } else if (gameState == GameState.IN_GAME
+                && !dragonKilledPendingVictory
+                && hunterUuids.contains(player.getUniqueId())
+                && currentWorld.getEnvironment() == World.Environment.THE_END
+                && !speedrunnerEnteredEnd) {
+            startEarlyEndPunishment(player);
         }
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onBlockBreak(BlockBreakEvent event) {
-        if (gamePaused || longTermStopped || gameState == GameState.REPLAYING_DEATH) {
+        if (isBeforeGameStart() || gamePaused || longTermStopped || isReplayActive()) {
             event.setCancelled(true);
             return;
         }
@@ -3479,7 +4120,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onBlockPlace(BlockPlaceEvent event) {
-        if (gamePaused || longTermStopped || gameState == GameState.REPLAYING_DEATH) {
+        if (isBeforeGameStart() || gamePaused || longTermStopped || isReplayActive()) {
             event.setCancelled(true);
             return;
         }
@@ -3491,7 +4132,11 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onEntityExplode(EntityExplodeEvent event) {
-        if (gameState == GameState.IN_GAME && !gamePaused && !longTermStopped) {
+        if (gameState == GameState.IN_GAME && !gamePaused && !longTermStopped && !dragonKilledPendingVictory) {
+            if (event.getEntity() instanceof EnderCrystal) {
+                sawEndCrystals = true;
+                scheduleCrystalClearCheck(event.getEntity().getWorld());
+            }
             for (Block b : event.blockList()) {
                 recordBlockChange(b, b.getBlockData().clone(), Material.AIR.createBlockData());
             }
@@ -3500,7 +4145,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onBlockExplode(BlockExplodeEvent event) {
-        if (gameState == GameState.IN_GAME && !gamePaused && !longTermStopped) {
+        if (gameState == GameState.IN_GAME && !gamePaused && !longTermStopped && !dragonKilledPendingVictory) {
             for (Block b : event.blockList()) {
                 recordBlockChange(b, b.getBlockData().clone(), Material.AIR.createBlockData());
             }
@@ -3509,7 +4154,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onPlayerBucketEmpty(PlayerBucketEmptyEvent event) {
-        if (gamePaused || longTermStopped || gameState == GameState.REPLAYING_DEATH) {
+        if (isBeforeGameStart() || gamePaused || longTermStopped || isReplayActive()) {
             event.setCancelled(true);
             return;
         }
@@ -3529,9 +4174,21 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         }
     }
 
+    private void scheduleCrystalClearCheck(World endWorld) {
+        if (endWorld == null || endWorld.getEnvironment() != World.Environment.THE_END) return;
+        Bukkit.getScheduler().runTaskLater(this, () -> {
+            if (gameState == GameState.IN_GAME && !dragonKilledPendingVictory
+                    && speedrunnerEnteredEnd && speedrunnerProgressStage < 7 && sawEndCrystals) {
+                if (endWorld.getEntitiesByClass(EnderCrystal.class).isEmpty()) {
+                    advanceProgressStage(7);
+                }
+            }
+        }, 3L);
+    }
+
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onEntityDamageByEntity(EntityDamageByEntityEvent event) {
-        if (gamePaused || longTermStopped || gameState == GameState.REPLAYING_DEATH) {
+        if (gamePaused || longTermStopped || isReplayActive() || (dragonKilledPendingVictory && event.getEntity() instanceof Player)) {
             event.setCancelled(true);
             return;
         }
@@ -3556,17 +4213,24 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             }
         }
 
-        if (gameState == GameState.IN_GAME && event.getEntity() instanceof Player) {
-            Player victim = (Player) event.getEntity();
-            Player attacker = resolveAttackerPlayer(event.getDamager());
-            if (attacker != null && !attacker.getUniqueId().equals(victim.getUniqueId())) {
-                boolean attackerIsRunner = speedrunnerUuid != null && speedrunnerUuid.equals(attacker.getUniqueId());
-                boolean victimIsRunner = speedrunnerUuid != null && speedrunnerUuid.equals(victim.getUniqueId());
-                boolean attackerIsHunter = hunterUuids.contains(attacker.getUniqueId());
-                boolean victimIsHunter = hunterUuids.contains(victim.getUniqueId());
+        if (gameState == GameState.IN_GAME) {
+            if (event.getEntity() instanceof EnderCrystal) {
+                sawEndCrystals = true;
+                scheduleCrystalClearCheck(event.getEntity().getWorld());
+            }
 
-                if ((attackerIsRunner && victimIsHunter) || (attackerIsHunter && victimIsRunner)) {
-                    combatCooldownEndMillis = System.currentTimeMillis() + COMBAT_PAUSE_LOCK_MILLIS;
+            if (event.getEntity() instanceof Player) {
+                Player victim = (Player) event.getEntity();
+                Player attacker = resolveAttackerPlayer(event.getDamager());
+                if (attacker != null && !attacker.getUniqueId().equals(victim.getUniqueId())) {
+                    boolean attackerIsRunner = speedrunnerUuid != null && speedrunnerUuid.equals(attacker.getUniqueId());
+                    boolean victimIsRunner = speedrunnerUuid != null && speedrunnerUuid.equals(victim.getUniqueId());
+                    boolean attackerIsHunter = hunterUuids.contains(attacker.getUniqueId());
+                    boolean victimIsHunter = hunterUuids.contains(victim.getUniqueId());
+
+                    if ((attackerIsRunner && victimIsHunter) || (attackerIsHunter && victimIsRunner)) {
+                        combatCooldownEndMillis = System.currentTimeMillis() + COMBAT_PAUSE_LOCK_MILLIS;
+                    }
                 }
             }
         }
@@ -3587,7 +4251,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onEntityDamage(EntityDamageEvent event) {
-        if (gamePaused || longTermStopped || gameState == GameState.REPLAYING_DEATH) {
+        if (gamePaused || longTermStopped || isReplayActive() || (dragonKilledPendingVictory && event.getEntity() instanceof Player)) {
             event.setCancelled(true);
             return;
         }
@@ -3602,7 +4266,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onPlayerInteract(PlayerInteractEvent event) {
-        if (gamePaused || longTermStopped || gameState == GameState.REPLAYING_DEATH) {
+        if (gamePaused || longTermStopped || isReplayActive()) {
             event.setCancelled(true);
             return;
         }
@@ -3613,7 +4277,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onFoodLevelChange(FoodLevelChangeEvent event) {
-        if (gamePaused || longTermStopped || isPreparationStage() || gameState == GameState.COUNTDOWN || gameState == GameState.PRE_HIT_WAIT) {
+        if (gamePaused || longTermStopped || isBeforeGameStart()) {
             event.setCancelled(true);
             if (event.getEntity() instanceof Player) {
                 ((Player) event.getEntity()).setFoodLevel(20);
@@ -3636,6 +4300,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     @EventHandler
     public void onPlayerJoin(PlayerJoinEvent event) {
         Player p = event.getPlayer();
+        getOrCachePlayerProfile(p);
 
         if (speedrunnerUuid != null && speedrunnerUuid.equals(p.getUniqueId())) {
             assignPlayerToTeam(p, TEAM_SPEEDRUNNER, ChatColor.RED);
@@ -3656,8 +4321,11 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         if (stopBossBar != null) {
             stopBossBar.addPlayer(p);
         }
+        if (progressBossBar != null && speedrunnerProgressStage > 0) {
+            syncProgressBossBarViewers(shouldShowProgressToAll());
+        }
 
-        if (gameState == GameState.REPLAYING_DEATH) {
+        if (isReplayActive()) {
             restorePlayerMovement(p);
             p.setGameMode(GameMode.SPECTATOR);
             if (lastReplaySpectatorLoc != null) {
@@ -3684,10 +4352,15 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         if (isPreparationStage() && chosenStartLocation != null) {
             p.teleport(chosenStartLocation);
             setPlayerRespawnPoint(p, chosenStartLocation);
-            PotionEffectType sat = resolvePotionEffect("saturation", "SATURATION");
-            if (sat != null) {
-                p.addPotionEffect(new PotionEffect(sat, 20 * 60 * 60 * 24, 255, false, false, false));
+            if (effectSaturation != null) {
+                p.addPotionEffect(new PotionEffect(effectSaturation, 20 * 60 * 60 * 24, 255, false, false, false));
             }
+        } else if (gameState == GameState.IN_GAME
+                && !dragonKilledPendingVictory
+                && hunterUuids.contains(p.getUniqueId())
+                && p.getWorld().getEnvironment() == World.Environment.THE_END
+                && !speedrunnerEnteredEnd) {
+            startEarlyEndPunishment(p);
         }
     }
 
@@ -3711,15 +4384,26 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     @EventHandler(priority = EventPriority.HIGHEST)
     public void onPlayerDeath(PlayerDeathEvent event) {
         Player deceased = event.getEntity();
+        UUID uuid = deceased.getUniqueId();
 
-        if (hunterUuids.contains(deceased.getUniqueId())) {
+        // Если охотник погиб из-за раннего входа в Энд — все его вещи пропадают
+        if (huntersDyingInEndEarly.remove(uuid)) {
+            BukkitTask t = earlyEndPunishmentTasks.remove(uuid);
+            if (t != null) t.cancel();
+            event.getDrops().clear();
+            event.setDroppedExp(0);
+            deceased.getInventory().clear();
+            return;
+        }
+
+        if (hunterUuids.contains(uuid)) {
             event.getDrops().removeIf(this::isHunterCompass);
         }
 
-        if (gameState == GameState.IN_GAME && speedrunnerUuid != null && speedrunnerUuid.equals(deceased.getUniqueId())) {
+        if (gameState == GameState.IN_GAME && !dragonKilledPendingVictory
+                && speedrunnerUuid != null && speedrunnerUuid.equals(uuid)) {
             Location deathLoc = deceased.getLocation().clone();
             lastReplaySpectatorLoc = deathLoc.clone().add(0.0, 2.5, 0.0);
-            // Автоматически возрождаем спидранера через 1 тик, чтобы он сразу перенёсся на точку своей смерти
             Bukkit.getScheduler().runTaskLater(this, () -> {
                 if (deceased.isOnline() && deceased.isDead()) {
                     try {
@@ -3736,10 +4420,10 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     public void onPlayerRespawn(PlayerRespawnEvent event) {
         Player player = event.getPlayer();
 
-        if ((gameState == GameState.REPLAYING_DEATH || gameState == GameState.ENDED) && lastReplaySpectatorLoc != null) {
+        if ((isReplayActive() || gameState == GameState.ENDED) && lastReplaySpectatorLoc != null) {
             event.setRespawnLocation(lastReplaySpectatorLoc);
             Bukkit.getScheduler().runTaskLater(this, () -> {
-                if (player.isOnline() && (gameState == GameState.REPLAYING_DEATH || gameState == GameState.ENDED)) {
+                if (player.isOnline() && (isReplayActive() || gameState == GameState.ENDED)) {
                     restorePlayerMovement(player);
                     player.setGameMode(GameMode.SPECTATOR);
                     if (lastReplaySpectatorLoc != null) {
@@ -3751,7 +4435,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         }
 
         if (speedrunnerUuid != null && speedrunnerUuid.equals(player.getUniqueId())
-                && lastReplaySpectatorLoc != null && gameState == GameState.IN_GAME) {
+                && lastReplaySpectatorLoc != null && gameState == GameState.IN_GAME && !dragonKilledPendingVictory) {
             event.setRespawnLocation(lastReplaySpectatorLoc);
             Bukkit.getScheduler().runTaskLater(this, () -> {
                 if (player.isOnline() && lastReplaySpectatorLoc != null) {
@@ -3774,9 +4458,8 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         }
         if (isPreparationStage()) {
             Bukkit.getScheduler().runTaskLater(this, () -> {
-                PotionEffectType sat = resolvePotionEffect("saturation", "SATURATION");
-                if (sat != null) {
-                    player.addPotionEffect(new PotionEffect(sat, 20 * 60 * 60 * 24, 255, false, false, false));
+                if (effectSaturation != null) {
+                    player.addPotionEffect(new PotionEffect(effectSaturation, 20 * 60 * 60 * 24, 255, false, false, false));
                 }
             }, 1L);
         }
@@ -3784,7 +4467,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onCompassDrop(PlayerDropItemEvent event) {
-        if (gamePaused || longTermStopped) {
+        if (gamePaused || longTermStopped || huntersDyingInEndEarly.contains(event.getPlayer().getUniqueId())) {
             event.setCancelled(true);
             return;
         }
@@ -3792,6 +4475,14 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
                 && isHunterCompass(event.getItemDrop().getItemStack())) {
             event.setCancelled(true);
             event.getPlayer().sendMessage(ChatColor.RED + "Вы не можете выбросить компас охотника!");
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onDragonChangePhase(EnderDragonChangePhaseEvent event) {
+        if (gameState != GameState.IN_GAME || dragonKilledPendingVictory) return;
+        if (event.getNewPhase() == EnderDragon.Phase.DYING) {
+            handleDragonKilledSequence(event.getEntity().getLocation());
         }
     }
 
@@ -3803,7 +4494,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
         String key = event.getAdvancement().getKey().toString();
         if (key.equals("minecraft:end/kill_dragon") || key.endsWith(":end/kill_dragon")) {
-            triggerSpeedrunnerWin();
+            handleDragonKilledSequence(player.getLocation());
         }
     }
 
@@ -3811,10 +4502,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     public void onDragonDeath(EntityDeathEvent event) {
         if (gameState != GameState.IN_GAME) return;
         if (event.getEntity() instanceof EnderDragon) {
-            Player killer = event.getEntity().getKiller();
-            if (killer != null && speedrunnerUuid != null && speedrunnerUuid.equals(killer.getUniqueId())) {
-                triggerSpeedrunnerWin();
-            }
+            handleDragonKilledSequence(event.getEntity().getLocation());
         }
     }
 
@@ -3823,6 +4511,13 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         Player p = event.getPlayer();
         UUID uuid = p.getUniqueId();
 
+        if (huntersDyingInEndEarly.remove(uuid)) {
+            BukkitTask t = earlyEndPunishmentTasks.remove(uuid);
+            if (t != null) t.cancel();
+            p.getInventory().clear();
+            p.setHealth(0.0);
+        }
+
         if (longTermStopped) {
             frozenLocationsDuringStop.put(uuid, p.getLocation().clone());
             saveGameStateToDisk();
@@ -3830,11 +4525,10 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
         p.setWalkSpeed(0.2f);
         p.setFlySpeed(0.1f);
-        PotionEffectType slowType = resolvePotionEffect("slowness", "SLOWNESS", "SLOW");
-        if (slowType != null) {
-            PotionEffect eff = p.getPotionEffect(slowType);
+        if (effectSlowness != null) {
+            PotionEffect eff = p.getPotionEffect(effectSlowness);
             if (eff != null && eff.getAmplifier() >= 10) {
-                p.removePotionEffect(slowType);
+                p.removePotionEffect(effectSlowness);
             }
         }
 
@@ -3856,6 +4550,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             stopBossBar = null;
         }
         clearSavedGameStateFile();
+        updateProgressBossBar(true);
         updateSidebarScoreboard();
 
         Bukkit.broadcastMessage(ChatColor.GOLD + "=============================================");
@@ -3880,22 +4575,23 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         announceHuntersWinOnce();
     }
 
-    private void triggerSpeedrunnerWin() {
-        if (gameState == GameState.ENDED) return;
+    private void announceSpeedrunnerWinOnce() {
+        if (victoryWinAnnouncedThisGame) return;
+        victoryWinAnnouncedThisGame = true;
         longTermStopped = false;
         if (stopBossBar != null) {
             stopBossBar.removeAll();
             stopBossBar = null;
         }
-        stopPauseImmediately(true);
         clearSavedGameStateFile();
-        gameState = GameState.ENDED;
+        advanceProgressStage(8);
+        updateProgressBossBar(true);
         updateSidebarScoreboard();
 
         Bukkit.broadcastMessage(ChatColor.GOLD + "=============================================");
         Bukkit.broadcastMessage(ChatColor.RED + "Спидранер победил Эндер-дракона и получил достижение «Освободите Энд»!");
         Bukkit.broadcastMessage(ChatColor.GREEN + "Победа Спидранера! Время: " + formatHhMmSs(elapsedGameSeconds));
-        Bukkit.broadcastMessage(ChatColor.YELLOW + "Для полного завершения пропишите: /manhunt game end");
+        Bukkit.broadcastMessage(ChatColor.YELLOW + "Повтор победы зациклен. Для полного завершения пропишите: /manhunt game end");
         Bukkit.broadcastMessage(ChatColor.GOLD + "=============================================");
 
         for (Player p : Bukkit.getOnlinePlayers()) {
@@ -3907,8 +4603,16 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         }
     }
 
-    private void triggerSpeedrunnerWinByPortalBreak(String breakerName) {
+    private void triggerSpeedrunnerWinDirect() {
         if (gameState == GameState.ENDED) return;
+        stopPauseImmediately(true);
+        gameState = GameState.ENDED;
+        announceSpeedrunnerWinOnce();
+    }
+
+    private void triggerSpeedrunnerWinByPortalBreak(String breakerName) {
+        if (gameState == GameState.ENDED || isReplayActive()) return;
+        cancelAllEarlyEndPunishments();
         longTermStopped = false;
         if (stopBossBar != null) {
             stopBossBar.removeAll();
@@ -3917,6 +4621,8 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         stopPauseImmediately(true);
         clearSavedGameStateFile();
         gameState = GameState.ENDED;
+        advanceProgressStage(8);
+        updateProgressBossBar(true);
         updateSidebarScoreboard();
 
         Bukkit.broadcastMessage(ChatColor.GOLD + "=============================================");
@@ -4023,27 +4729,15 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
     @SuppressWarnings("deprecation")
     private void setPlayerMaxHealth(Player player, double maxHealth) {
-        try {
-            Object attr = null;
+        if (cachedMaxHealthAttribute != null && cachedGetAttributeMethod != null) {
             try {
-                attr = Registry.ATTRIBUTE.get(NamespacedKey.minecraft("max_health"));
-            } catch (Throwable ignored) {
-            }
-            if (attr == null) {
-                try {
-                    attr = Registry.ATTRIBUTE.get(NamespacedKey.minecraft("generic.max_health"));
-                } catch (Throwable ignored) {
-                }
-            }
-            if (attr != null) {
-                Method getAttr = player.getClass().getMethod("getAttribute", Class.forName("org.bukkit.attribute.Attribute"));
-                AttributeInstance instance = (AttributeInstance) getAttr.invoke(player, attr);
+                AttributeInstance instance = (AttributeInstance) cachedGetAttributeMethod.invoke(player, cachedMaxHealthAttribute);
                 if (instance != null) {
                     instance.setBaseValue(maxHealth);
                     return;
                 }
+            } catch (Throwable ignored) {
             }
-        } catch (Throwable ignored) {
         }
         try {
             player.setMaxHealth(maxHealth);
@@ -4079,11 +4773,17 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     @SuppressWarnings("deprecation")
     private void resetInternalState(boolean resetWorldBorders) {
         cancelCountdown();
+        cancelAllEarlyEndPunishments();
+        if (portalOpenWaitTask != null) {
+            portalOpenWaitTask.cancel();
+            portalOpenWaitTask = null;
+        }
         if (replayPlaybackTask != null) {
             replayPlaybackTask.cancel();
             replayPlaybackTask = null;
         }
         cleanupReplayEntities();
+        resetSpeedrunnerProgress();
         longTermStopped = false;
         if (stopBossBar != null) {
             stopBossBar.removeAll();
@@ -4093,17 +4793,23 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         removeWaitingBox();
         resetAllPlayerStates();
 
+        dragonKilledPendingVictory = false;
+        victoryWinAnnouncedThisGame = false;
+        huntersWinAnnouncedThisGame = false;
+        pendingVictoryFrames = null;
         speedrunnerUuid = null;
         hunterUuids.clear();
         readyPlayers.clear();
         selectedDifficulty = null;
         chosenStartLocation = null;
         lastRunnerLocations.clear();
+        lastCompassTargetPerHunter.clear();
         trackedRunnerEffects.clear();
         runnerOverworldPortalBlocks.clear();
         runnerInitialNetherPortalBlocks.clear();
         runnerInitialNetherPortalCenter = null;
         replayFrames.clear();
+        lastRecordedEquipment.clear();
         pendingBlockChangesThisTick.clear();
         frozenLocationsDuringStop.clear();
         elapsedGameSeconds = 0L;
@@ -4189,13 +4895,14 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     }
 
     private void sendFullModInfo(CommandSender sender) {
-        sender.sendMessage(ChatColor.GOLD + "========== Информация о моде Asonsss_manhunt (v1.6.0) ==========");
+        sender.sendMessage(ChatColor.GOLD + "========== Информация о моде Asonsss_manhunt (v1.7.0) ==========");
         sender.sendMessage(ChatColor.AQUA + "Команды администратора:");
         sender.sendMessage(ChatColor.YELLOW + " • /manhunt game start_prepare (или start) " + ChatColor.GRAY + "— отфильтровать мир без океана у 0:0 и начать подготовку");
         sender.sendMessage(ChatColor.YELLOW + " • /manhunt speedruner add/remove <Игрок> " + ChatColor.GRAY + "— назначить или удалить спидранера");
         sender.sendMessage(ChatColor.YELLOW + " • /manhunt hunter add/remove <Игрок> " + ChatColor.GRAY + "— назначить или удалить охотника");
         sender.sendMessage(ChatColor.YELLOW + " • /manhunt game reset " + ChatColor.GRAY + "— полностью сбросить подготовку, роли и настройки");
         sender.sendMessage(ChatColor.YELLOW + " • /manhunt game end " + ChatColor.GRAY + "— завершить игру, вернуть всех на спавн и сбросить роли");
+        sender.sendMessage(ChatColor.YELLOW + " • /stop " + ChatColor.GRAY + "— надолго остановить игру с сохранением состояния (только админы)");
 
         sender.sendMessage(ChatColor.RED + "Команды спидранера (по порядку):");
         sender.sendMessage(ChatColor.YELLOW + " • /sp difficulty select <easy|medium|hard|impossible> " + ChatColor.GRAY + "— выбрать сложность игры");
@@ -4210,14 +4917,14 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         sender.sendMessage(ChatColor.GREEN + "Общие команды для всех игроков:");
         sender.sendMessage(ChatColor.YELLOW + " • /ready / /unready " + ChatColor.GRAY + "— подтвердить / отменить готовность к старту");
         sender.sendMessage(ChatColor.YELLOW + " • /pause <секунды> (или /p <секунды>) " + ChatColor.GRAY + "— заморозить игру (до 180 сек, КД 10 мин, нельзя 1 мин после боя)");
-        sender.sendMessage(ChatColor.YELLOW + " • /stop и /resume " + ChatColor.GRAY + "— надолго остановить игру (с сохранением при выходе) и возобновить её");
+        sender.sendMessage(ChatColor.YELLOW + " • /resume " + ChatColor.GRAY + "— возобновить игру после /stop");
         sender.sendMessage(ChatColor.YELLOW + " • /manhunt difficulty info " + ChatColor.GRAY + "— подробное описание всех режимов сложности");
         sender.sendMessage(ChatColor.YELLOW + " • /manhunt info " + ChatColor.GRAY + "— показать этот список всех команд плагина");
         sender.sendMessage(ChatColor.GOLD + "================================================================");
     }
 
     private void sendManhuntHelp(CommandSender sender) {
-        sender.sendMessage(ChatColor.GOLD + "=== Команды Asonsss_manhunt (v1.6.0) ===");
+        sender.sendMessage(ChatColor.GOLD + "=== Команды Asonsss_manhunt (v1.7.0) ===");
         sender.sendMessage(ChatColor.YELLOW + "/manhunt info " + ChatColor.GRAY + "— полное описание всех команд мода");
         sender.sendMessage(ChatColor.YELLOW + "/manhunt difficulty info " + ChatColor.GRAY + "— информация о сложностях");
         sender.sendMessage(ChatColor.YELLOW + "/manhunt game start_prepare (или start) " + ChatColor.GRAY + "— начать подготовку к игре");
