@@ -28,6 +28,7 @@ import org.bukkit.command.TabCompleter;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.ArmorStand;
+import org.bukkit.entity.ComplexEntityPart;
 import org.bukkit.entity.EnderCrystal;
 import org.bukkit.entity.EnderDragon;
 import org.bukkit.entity.Entity;
@@ -110,7 +111,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 /**
- * Полный исходный код плагина: Asonsss_manhunt (Версия 1.7.0 — Paper 26.3)
+ * Полный исходный код плагина: Asonsss_manhunt (Версия 1.7.1 — Paper 26.3)
  * Новое в 1.7.0:
  * 1. Шкала прогресса спидранера (8 этапов в BossBar, видима спидранеру в игре и всем после смерти/победы).
  * 2. Запрет ломать/ставить блоки до фактического старта игры (IN_GAME).
@@ -397,13 +398,15 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     private static final long PAUSE_COOLDOWN_MILLIS = 10L * 60L * 1000L; // 10 минут
     private static final long COMBAT_PAUSE_LOCK_MILLIS = 60L * 1000L; // 1 минута
 
-    // Оптимизация записи повтора: запись каждые 2 тика (10 Гц) — в 2 раза меньше нагрузки, клиент плавно интерполирует
-    private static final long REPLAY_RECORD_INTERVAL_TICKS = 2L;
-    private static final int REPLAY_DEATH_FRAMES = 100;   // 100 * 2 тика = 200 тиков = 10 секунд
-    private static final int REPLAY_VICTORY_FRAMES = 200; // 200 * 2 тика = 400 тиков = 20 секунд
+    // Полноценный повтор (20 Гц — каждый тик) с оптимизированным кэшированием
+    private static final long REPLAY_RECORD_INTERVAL_TICKS = 1L;
+    private static final int REPLAY_DEATH_FRAMES = 200;   // 200 тиков = 10 секунд
+    private static final int REPLAY_VICTORY_FRAMES = 400; // 400 тиков = 20 секунд
     private static final double REPLAY_CAPTURE_RADIUS = 32.0;
-    private static final int REPLAY_MAX_ENTITIES_PER_FRAME = 25;
+    private static final int REPLAY_MAX_ENTITIES_PER_FRAME = 30;
     private static final int OCEAN_CHECK_RADIUS = 200;
+    private static final int PICK_PLACE_DURATION_SECONDS = 120; // 2 минуты на выбор места старта
+    private static final int MAX_SP_RESTARTS = 2; // Максимум 2 пересоздания мира (/sp restart)
 
     private static final int BOX_MIN_X = -10;
     private static final int BOX_MAX_X = 9;
@@ -465,6 +468,11 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     private Location chosenStartLocation = null;
     private boolean waitingBoxBuilt = false;
     private final Random random = new Random();
+
+    private BossBar pickPlaceBossBar = null;
+    private BukkitTask pickPlaceTimerTask = null;
+    private int pickPlaceSecondsLeft = PICK_PLACE_DURATION_SECONDS;
+    private int spRestartsRemaining = MAX_SP_RESTARTS;
 
     private BukkitTask countdownTask = null;
     private BukkitTask preHitWaitTask = null;
@@ -538,7 +546,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
         loadSavedGameStateIfPresent();
 
-        getLogger().info("Asonsss_manhunt v1.7.0 успешно запущен!");
+        getLogger().info("Asonsss_manhunt v1.7.1 успешно запущен!");
     }
 
     private void initCachedReflectionAndTypes() {
@@ -577,6 +585,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     @Override
     public void onDisable() {
         cancelAllEarlyEndPunishments();
+        stopPickPlaceTimer();
         if (portalOpenWaitTask != null) {
             portalOpenWaitTask.cancel();
             portalOpenWaitTask = null;
@@ -1049,8 +1058,16 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             return;
         }
 
+        if (spRestartsRemaining <= 0) {
+            speedrunner.sendMessage(ChatColor.RED + "Вы уже исчерпали все попытки пересоздания мира (/sp restart: 0/" + MAX_SP_RESTARTS + ")!");
+            return;
+        }
+
+        spRestartsRemaining--;
         Bukkit.broadcastMessage(ChatColor.GOLD + "[Manhunt] " + ChatColor.RED + speedrunner.getName()
-                + ChatColor.YELLOW + " запустил пересоздание мира (/sp restart). Ищем новый мир без океана...");
+                + ChatColor.YELLOW + " запустил пересоздание мира (/sp restart). Осталось попыток: "
+                + ChatColor.GOLD + spRestartsRemaining + "/" + MAX_SP_RESTARTS
+                + ChatColor.YELLOW + ". Ищем новый мир без океана...");
 
         waitingBoxBuilt = false;
         World newWorld = createFilteredManhuntWorld(speedrunner);
@@ -1072,10 +1089,14 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         speedrunner.setFlying(true);
         speedrunner.teleport(centerLoc);
 
+        // Сбрасываем таймер выбора места обратно до 2 минут и обновляем BossBar
+        pickPlaceSecondsLeft = PICK_PLACE_DURATION_SECONDS;
+        updatePickPlaceBossBar();
         updateSidebarScoreboard();
 
         Bukkit.broadcastMessage(ChatColor.GOLD + "[Manhunt] " + ChatColor.GREEN
-                + "Новый мир успешно создан! Спидранер продолжает выбор места старта.");
+                + "Новый мир успешно создан! Таймер выбора места сброшен до 2:00 (осталось попыток /sp restart: "
+                + spRestartsRemaining + "/" + MAX_SP_RESTARTS + ").");
     }
 
     // =========================================================================
@@ -2014,7 +2035,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     }
 
     private boolean isSkippedReplayEntity(Entity ent) {
-        if (ent instanceof Player || ent instanceof ArmorStand || isMannequinEntity(ent)) return true;
+        if (ent instanceof Player || ent instanceof ArmorStand || ent instanceof ComplexEntityPart || isMannequinEntity(ent)) return true;
         EntityType type = ent.getType();
         String name = type.name();
         return name.equals("EXPERIENCE_ORB")
@@ -2175,7 +2196,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
                 if (frameIndex >= framesToPlay.size()) {
                     announceHuntersWinOnce();
-                    pauseBetweenLoopsFrames = 15; // 15 * 2 тика = 1.5 сек пауза между циклами
+                    pauseBetweenLoopsFrames = 30; // 1.5 сек пауза между циклами
                     return;
                 }
 
@@ -2216,12 +2237,12 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         Location endSpectatorLoc = new Location(endWorld, 0.5, Math.max(fountainY + 14.0, 70.0), 0.5, 0.0f, 35.0f);
         lastReplaySpectatorLoc = endSpectatorLoc;
 
-        // Игроков, находившихся в других измерениях в момент убийства, телепортируем в Энд в спектаторах
+        // Сразу переводим ВСЕХ игроков в режим Наблюдателя (тех, кто в других измерениях — телепортируем в Энд)
         for (Player p : Bukkit.getOnlinePlayers()) {
+            p.setGlowing(false);
+            restorePlayerMovement(p);
+            p.setGameMode(GameMode.SPECTATOR);
             if (!p.getWorld().equals(endWorld)) {
-                p.setGlowing(false);
-                restorePlayerMovement(p);
-                p.setGameMode(GameMode.SPECTATOR);
                 p.teleport(endSpectatorLoc);
                 p.sendMessage(ChatColor.GOLD + "[Manhunt] " + ChatColor.GREEN
                         + "Дракон повержен! Вы перенесены в Энд для просмотра повтора победы.");
@@ -2321,7 +2342,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
                 if (frameIndex >= framesToPlay.size()) {
                     announceSpeedrunnerWinOnce();
-                    pauseBetweenLoopsFrames = 15;
+                    pauseBetweenLoopsFrames = 30;
                     return;
                 }
 
@@ -2457,6 +2478,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
                         if (clone instanceof EnderDragon) {
                             EnderDragon d = (EnderDragon) clone;
                             d.setAI(false);
+                            d.setSilent(true);
                             d.setPhase(EnderDragon.Phase.HOVER);
                         } else if (clone instanceof Mob) {
                             ((Mob) clone).setAI(false);
@@ -3182,6 +3204,8 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     @SuppressWarnings("deprecation")
     private void endGameCleanup(CommandSender sender) {
         cancelCountdown();
+        stopPickPlaceTimer();
+        spRestartsRemaining = MAX_SP_RESTARTS;
         cancelAllEarlyEndPunishments();
         if (portalOpenWaitTask != null) {
             portalOpenWaitTask.cancel();
@@ -3273,6 +3297,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
     private void startPickPlace(Player speedrunner) {
         gameState = GameState.PICKING_PLACE;
+        spRestartsRemaining = MAX_SP_RESTARTS;
 
         World overworld = getMainOverworld();
         WorldBorder border = overworld.getWorldBorder();
@@ -3289,14 +3314,82 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         speedrunner.setFlying(true);
         speedrunner.teleport(centerLoc);
 
+        startPickPlaceTimer();
+
         int zoneSize = (int) selectedDifficulty.getPickPlaceBorderSize();
         speedrunner.sendMessage(ChatColor.GREEN + "Вы переведены в режим Наблюдателя в зоне "
-                + zoneSize + "x" + zoneSize + " блоков от (0, 0).");
-        speedrunner.sendMessage(ChatColor.AQUA + "Если мир не понравился, введите: " + ChatColor.GOLD + "/sp restart");
+                + zoneSize + "x" + zoneSize + " блоков от (0, 0). У вас есть 2 минуты!");
+        speedrunner.sendMessage(ChatColor.AQUA + "Если мир не понравился, введите: " + ChatColor.GOLD + "/sp restart"
+                + ChatColor.GRAY + " (максимум " + MAX_SP_RESTARTS + " раза)");
         speedrunner.sendMessage(ChatColor.YELLOW + "Когда выберете место старта, введите: " + ChatColor.GOLD + "/sp pickplace end");
     }
 
+    private void startPickPlaceTimer() {
+        stopPickPlaceTimer();
+        pickPlaceSecondsLeft = PICK_PLACE_DURATION_SECONDS;
+        pickPlaceBossBar = Bukkit.createBossBar("", BarColor.YELLOW, BarStyle.SOLID);
+        updatePickPlaceBossBar();
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            pickPlaceBossBar.addPlayer(p);
+        }
+
+        pickPlaceTimerTask = new BukkitRunnable() {
+            @Override
+            public void run() {
+                if (gameState != GameState.PICKING_PLACE) {
+                    stopPickPlaceTimer();
+                    return;
+                }
+
+                pickPlaceSecondsLeft--;
+                if (pickPlaceSecondsLeft > 0) {
+                    updatePickPlaceBossBar();
+                    if (pickPlaceSecondsLeft <= 5) {
+                        Player sr = speedrunnerUuid != null ? Bukkit.getPlayer(speedrunnerUuid) : null;
+                        if (sr != null) {
+                            playSoundSafe(sr, SOUND_ELECTRIC_PIANO, 1.0f, 1.5f);
+                        }
+                    }
+                } else {
+                    stopPickPlaceTimer();
+                    Player sr = speedrunnerUuid != null ? Bukkit.getPlayer(speedrunnerUuid) : null;
+                    Bukkit.broadcastMessage(ChatColor.GOLD + "[Manhunt] " + ChatColor.YELLOW
+                            + "Время на выбор места вышло! Точка старта установлена на последней позиции спидранера.");
+                    if (sr != null && sr.isOnline()) {
+                        endPickPlace(sr);
+                    }
+                }
+            }
+        }.runTaskTimer(this, 20L, 20L);
+    }
+
+    private void updatePickPlaceBossBar() {
+        if (pickPlaceBossBar == null) return;
+        int sec = Math.max(0, pickPlaceSecondsLeft);
+        String timeFormatted = String.format(Locale.ROOT, "%02d:%02d", sec / 60, sec % 60);
+        ChatColor timeColor = sec <= 15 ? ChatColor.RED : ChatColor.GREEN;
+        pickPlaceBossBar.setColor(sec <= 15 ? BarColor.RED : BarColor.YELLOW);
+        pickPlaceBossBar.setTitle(
+                ChatColor.YELLOW + "Выбор места старта: " + timeColor + timeFormatted
+                        + ChatColor.GRAY + " | "
+                        + ChatColor.AQUA + "Попыток /sp restart: " + ChatColor.GOLD + spRestartsRemaining + "/" + MAX_SP_RESTARTS
+        );
+        pickPlaceBossBar.setProgress(Math.max(0.0, Math.min(1.0, sec / (double) PICK_PLACE_DURATION_SECONDS)));
+    }
+
+    private void stopPickPlaceTimer() {
+        if (pickPlaceTimerTask != null) {
+            pickPlaceTimerTask.cancel();
+            pickPlaceTimerTask = null;
+        }
+        if (pickPlaceBossBar != null) {
+            pickPlaceBossBar.removeAll();
+            pickPlaceBossBar = null;
+        }
+    }
+
     private void endPickPlace(Player speedrunner) {
+        stopPickPlaceTimer();
         Location runnerLoc = speedrunner.getLocation();
         World world = runnerLoc.getWorld() != null ? runnerLoc.getWorld() : getMainOverworld();
 
@@ -4324,8 +4417,11 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         if (progressBossBar != null && speedrunnerProgressStage > 0) {
             syncProgressBossBarViewers(shouldShowProgressToAll());
         }
+        if (pickPlaceBossBar != null && gameState == GameState.PICKING_PLACE) {
+            pickPlaceBossBar.addPlayer(p);
+        }
 
-        if (isReplayActive()) {
+        if (isReplayActive() || dragonKilledPendingVictory) {
             restorePlayerMovement(p);
             p.setGameMode(GameMode.SPECTATOR);
             if (lastReplaySpectatorLoc != null) {
@@ -4773,6 +4869,8 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     @SuppressWarnings("deprecation")
     private void resetInternalState(boolean resetWorldBorders) {
         cancelCountdown();
+        stopPickPlaceTimer();
+        spRestartsRemaining = MAX_SP_RESTARTS;
         cancelAllEarlyEndPunishments();
         if (portalOpenWaitTask != null) {
             portalOpenWaitTask.cancel();
@@ -4895,7 +4993,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     }
 
     private void sendFullModInfo(CommandSender sender) {
-        sender.sendMessage(ChatColor.GOLD + "========== Информация о моде Asonsss_manhunt (v1.7.0) ==========");
+        sender.sendMessage(ChatColor.GOLD + "========== Информация о моде Asonsss_manhunt (v1.7.1) ==========");
         sender.sendMessage(ChatColor.AQUA + "Команды администратора:");
         sender.sendMessage(ChatColor.YELLOW + " • /manhunt game start_prepare (или start) " + ChatColor.GRAY + "— отфильтровать мир без океана у 0:0 и начать подготовку");
         sender.sendMessage(ChatColor.YELLOW + " • /manhunt speedruner add/remove <Игрок> " + ChatColor.GRAY + "— назначить или удалить спидранера");
@@ -4907,7 +5005,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         sender.sendMessage(ChatColor.RED + "Команды спидранера (по порядку):");
         sender.sendMessage(ChatColor.YELLOW + " • /sp difficulty select <easy|medium|hard|impossible> " + ChatColor.GRAY + "— выбрать сложность игры");
         sender.sendMessage(ChatColor.YELLOW + " • /sp pickplace start " + ChatColor.GRAY + "— полёт в режиме Наблюдателя в пределах зоны спавна");
-        sender.sendMessage(ChatColor.YELLOW + " • /sp restart " + ChatColor.GRAY + "— пересоздать мир (без океана в 200 блоках) во время выбора места");
+        sender.sendMessage(ChatColor.YELLOW + " • /sp restart " + ChatColor.GRAY + "— пересоздать мир (макс. 2 раза, сбрасывает 2-мин. таймер) во время выбора места");
         sender.sendMessage(ChatColor.YELLOW + " • /sp pickplace end " + ChatColor.GRAY + "— зафиксировать место старта и телепортировать всех игроков");
         sender.sendMessage(ChatColor.YELLOW + " • /fortrest " + ChatColor.GRAY + "— узнать координаты ближайшей крепости Ада (только на EASY)");
 
@@ -4924,7 +5022,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     }
 
     private void sendManhuntHelp(CommandSender sender) {
-        sender.sendMessage(ChatColor.GOLD + "=== Команды Asonsss_manhunt (v1.7.0) ===");
+        sender.sendMessage(ChatColor.GOLD + "=== Команды Asonsss_manhunt (v1.7.1) ===");
         sender.sendMessage(ChatColor.YELLOW + "/manhunt info " + ChatColor.GRAY + "— полное описание всех команд мода");
         sender.sendMessage(ChatColor.YELLOW + "/manhunt difficulty info " + ChatColor.GRAY + "— информация о сложностях");
         sender.sendMessage(ChatColor.YELLOW + "/manhunt game start_prepare (или start) " + ChatColor.GRAY + "— начать подготовку к игре");
