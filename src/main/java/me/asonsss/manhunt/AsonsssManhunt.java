@@ -120,7 +120,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 /**
- * Полный исходный код плагина: Asonsss_manhunt (Версия 1.7.1 — Совместимость с Paper 26.3)
+ * Полный исходный код плагина: Asonsss_manhunt (Версия 1.8.0 — Совместимость с Paper 26.3)
  */
 public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecutor, TabCompleter {
 
@@ -350,7 +350,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         final List<BlockChangeRecord> blockChanges = new ArrayList<>();
     }
 
-    private static final String PLUGIN_VERSION = "1.7.1";
+    private static final String PLUGIN_VERSION = "1.8.0";
 
     private static final String SOUND_ELECTRIC_PIANO = "block.note_block.pling";
     private static final String SOUND_LEVELUP = "entity.player.levelup";
@@ -368,7 +368,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     private static final String TEAM_HUNTERS = "mh_hunters";
     private static final String OBJECTIVE_SIDEBAR = "mh_sidebar";
 
-    // Теги интерактивных предметов хотбара (v1.7.1)
+    // Теги интерактивных предметов хотбара (v1.8.0)
     private static final String UI_ROLE_HUNTER = "ROLE_HUNTER";
     private static final String UI_ROLE_SPEEDRUNNER = "ROLE_SPEEDRUNNER";
     private static final String UI_ROLE_LEAVE = "ROLE_LEAVE";
@@ -390,7 +390,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     private static final double REPLAY_CAPTURE_RADIUS = 32.0;
     private static final int OCEAN_CHECK_RADIUS = 200;
 
-    // Константы v1.7.1
+    // Константы v1.8.0
     private static final int PICK_PLACE_INITIAL_SECONDS = 120; // 2 минуты
     private static final int PICK_PLACE_RESTART_BONUS_SECONDS = 60; // +1 минута после перезапуска мира
     private static final int MAX_SP_RESTARTS = 2;
@@ -414,13 +414,13 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     private final Set<UUID> hunterUuids = new HashSet<>();
     private final Set<UUID> readyPlayers = new HashSet<>();
 
-    // Самостоятельный выбор ролей и 10-секундное закрепление спидранера (v1.7.1)
+    // Самостоятельный выбор ролей и 10-секундное закрепление спидранера (v1.8.0)
     private final Set<UUID> speedrunnerCandidates = new LinkedHashSet<>();
     private BukkitTask speedrunnerLockTask = null;
     private BossBar speedrunnerLockBossBar = null;
     private int speedrunnerLockSecondsLeft = 0;
 
-    // Таймер выбора места и лимит /sp restart (v1.7.1)
+    // Таймер выбора места и лимит /sp restart (v1.8.0)
     private BukkitTask pickPlaceTimerTask = null;
     private BossBar pickPlaceBossBar = null;
     private int pickPlaceSecondsLeft = 0;
@@ -429,11 +429,11 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     private int spRestartsUsed = 0;
     private Location lastPickPlaceRunnerLocation = null;
 
-    // Подсветка портала (/portal, /pr) (v1.7.1)
+    // Подсветка портала (/portal, /pr) (v1.8.0)
     private BukkitTask portalHighlightTask = null;
     private final List<Entity> activePortalHighlightEntities = new ArrayList<>();
 
-    // Правило входа в Энд раньше спидранера (v1.7.1)
+    // Правило входа в Энд раньше спидранера (v1.8.0)
     private boolean speedrunnerEnteredEnd = false;
     private final Set<UUID> huntersWarnedNearEndPortal = new HashSet<>();
     private final Set<UUID> wipeDropsOnNextDeath = new HashSet<>();
@@ -1284,7 +1284,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     }
 
     // =========================================================================
-    // КОМАНДЫ /portal (/pr) И /stronghold (/st) (v1.7.1)
+    // КОМАНДЫ /portal (/pr) И /stronghold (/st) (v1.8.0)
     // =========================================================================
 
     private boolean handlePortalCommand(CommandSender sender) {
@@ -1623,7 +1623,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     }
 
     // =========================================================================
-    // ПРАВИЛО ЭНД-ПОРТАЛА ДЛЯ ОХОТНИКОВ (v1.7.1)
+    // ПРАВИЛО ЭНД-ПОРТАЛА ДЛЯ ОХОТНИКОВ (v1.8.0)
     // =========================================================================
 
     private void checkHuntersNearEndPortal() {
@@ -4460,7 +4460,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         if (gameState == GameState.IN_GAME) {
             setLocatorBarInWorld(currentWorld, false);
 
-            // Проверка входа в Энд (v1.7.1)
+            // Проверка входа в Энд (v1.8.0)
             if (currentWorld.getEnvironment() == World.Environment.THE_END) {
                 if (speedrunnerUuid != null && speedrunnerUuid.equals(player.getUniqueId())) {
                     speedrunnerEnteredEnd = true;
