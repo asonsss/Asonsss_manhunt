@@ -1,8 +1,8 @@
 name: Asonsss_manhunt
-version: '1.7.2'
+version: '1.7.1'
 main: me.asonsss.manhunt.AsonsssManhunt
 api-version: '1.21'
-description: Manhunt plugin v1.7.2 for Paper 26.3 with speedrunner progress bossbar, pre-game block protection, End early-entry rule, admin-only /stop, 20s victory replay, and performance optimizations
+description: Manhunt plugin v1.7.1 for Paper 26.3 with pickplace timer, 2-use /sp restart, self-service role/difficulty/ready blocks, /portal, /stronghold, and End portal rule
 commands:
   manhunt:
     description: Основная команда управления Manhunt
@@ -20,6 +20,14 @@ commands:
   fortrest:
     description: Найти ближайшую крепость Незера (только для спидранера на сложности Easy)
     usage: /fortrest
+  portal:
+    description: Показать координаты своего портала и подсветить окантовку фиолетовым на 5 сек (Easy, Medium)
+    aliases: [pr]
+    usage: /portal
+  stronghold:
+    description: Показать XZ самого дальнего блока крепости в Энд в радиусе 500 блоков (Easy)
+    aliases: [st]
+    usage: /stronghold
   pause:
     description: Поставить игру на паузу (до 180 секунд)
     aliases: [p]
@@ -29,7 +37,7 @@ commands:
     aliases: [c]
     usage: /compass
   stop:
-    description: Надолго остановить игру Manhunt с сохранением состояния (только админы)
+    description: Надолго остановить игру Manhunt с сохранением состояния
     usage: /stop
   resume:
     description: Возобновить остановленную игру Manhunt
