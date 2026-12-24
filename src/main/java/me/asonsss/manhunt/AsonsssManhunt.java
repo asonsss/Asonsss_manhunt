@@ -40,11 +40,13 @@ import org.bukkit.entity.Mob;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Pose;
 import org.bukkit.entity.Projectile;
+import org.bukkit.event.Event;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.block.BlockCanBuildEvent;
 import org.bukkit.event.block.BlockExplodeEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
@@ -120,7 +122,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 /**
- * Полный исходный код плагина: Asonsss_manhunt (Версия 1.8.0 — Совместимость с Paper 26.3)
+ * Полный исходный код плагина: Asonsss_manhunt (Версия 1.8.1 — Совместимость с Paper 26.3)
  */
 public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecutor, TabCompleter {
 
@@ -350,7 +352,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         final List<BlockChangeRecord> blockChanges = new ArrayList<>();
     }
 
-    private static final String PLUGIN_VERSION = "1.8.0";
+    private static final String PLUGIN_VERSION = "1.8.1";
 
     private static final String SOUND_ELECTRIC_PIANO = "block.note_block.pling";
     private static final String SOUND_LEVELUP = "entity.player.levelup";
@@ -439,6 +441,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     private final Set<UUID> wipeDropsOnNextDeath = new HashSet<>();
 
     private final Map<World.Environment, Location> lastRunnerLocations = new EnumMap<>(World.Environment.class);
+    private final Map<UUID, Location> lastRunnerLocationsByWorld = new HashMap<>();
     private final Set<PotionEffectType> trackedRunnerEffects = new HashSet<>();
 
     private final Set<BlockPos> runnerOverworldPortalBlocks = new HashSet<>();
@@ -2315,6 +2318,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
                                 lastLocSec.getDouble(envKey + ".z")
                         );
                         lastRunnerLocations.put(World.Environment.valueOf(envKey), loc);
+                        lastRunnerLocationsByWorld.put(lw.getUID(), loc.clone());
                     }
                 }
             }
@@ -3323,7 +3327,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
         PotionEffectType saturationType = resolvePotionEffect("saturation", "SATURATION");
         for (Player p : Bukkit.getOnlinePlayers()) {
-            p.setGameMode(GameMode.SURVIVAL);
+            p.setGameMode(GameMode.ADVENTURE);
             p.setFallDistance(0f);
             p.teleport(boxSpawn);
             setPlayerRespawnPoint(p, boxSpawn);
@@ -3502,6 +3506,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
         resetPlayerHealthAndMode(target);
         if (isPreparationStage()) {
+            target.setGameMode(GameMode.ADVENTURE);
             PotionEffectType sat = resolvePotionEffect("saturation", "SATURATION");
             if (sat != null) {
                 target.addPotionEffect(new PotionEffect(sat, 20 * 60 * 60 * 24, 255, false, false, false));
@@ -3640,6 +3645,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         huntersWarnedNearEndPortal.clear();
         wipeDropsOnNextDeath.clear();
         lastRunnerLocations.clear();
+        lastRunnerLocationsByWorld.clear();
         trackedRunnerEffects.clear();
         runnerOverworldPortalBlocks.clear();
         runnerOverworldPortalCenter = null;
@@ -3732,7 +3738,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             p.teleport(chosenStartLocation);
             setPlayerRespawnPoint(p, chosenStartLocation);
             if (!p.getUniqueId().equals(speedrunnerUuid)) {
-                p.setGameMode(GameMode.SURVIVAL);
+                p.setGameMode(GameMode.ADVENTURE);
                 setPlayerMaxHealth(p, 20.0);
                 p.setHealth(20.0);
                 p.setFoodLevel(20);
@@ -3745,7 +3751,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         }
 
         if (speedrunner != null && speedrunner.isOnline()) {
-            speedrunner.setGameMode(GameMode.SURVIVAL);
+            speedrunner.setGameMode(GameMode.ADVENTURE);
             double maxHp = selectedDifficulty != null ? selectedDifficulty.getSpeedrunnerMaxHealth() : 20.0;
             setPlayerMaxHealth(speedrunner, maxHp);
             speedrunner.setHealth(maxHp);
@@ -3940,6 +3946,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
         for (Player p : Bukkit.getOnlinePlayers()) {
             removeAllUiItems(p);
+            p.setGameMode(GameMode.SURVIVAL);
             p.setGlowing(false);
             restorePlayerMovement(p);
             p.sendTitle(ChatColor.GREEN + "ИГРА НАЧАЛАСЬ!", ChatColor.YELLOW + "Удачи!", 5, 40, 10);
@@ -3967,13 +3974,15 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             }
         }
 
+        lastRunnerLocations.clear();
+        lastRunnerLocationsByWorld.clear();
         Player runner = speedrunnerUuid != null ? Bukkit.getPlayer(speedrunnerUuid) : null;
         if (runner != null && selectedDifficulty != null) {
             double maxHp = selectedDifficulty.getSpeedrunnerMaxHealth();
             setPlayerMaxHealth(runner, maxHp);
             runner.setHealth(maxHp);
             applyStartingEffects(runner, selectedDifficulty);
-            lastRunnerLocations.put(runner.getWorld().getEnvironment(), runner.getLocation().clone());
+            recordRunnerLocation(runner.getLocation());
         }
 
         for (UUID hunterId : hunterUuids) {
@@ -3982,6 +3991,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
                 giveHunterCompass(hunter);
             }
         }
+        updateAllHunterCompasses(runner);
 
         updateSidebarScoreboard();
     }
@@ -4059,6 +4069,14 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         return null;
     }
 
+    private void recordRunnerLocation(Location loc) {
+        if (loc == null || loc.getWorld() == null) return;
+        World w = loc.getWorld();
+        Location clean = new Location(w, loc.getX(), loc.getY(), loc.getZ());
+        lastRunnerLocationsByWorld.put(w.getUID(), clean);
+        lastRunnerLocations.put(w.getEnvironment(), clean.clone());
+    }
+
     private void startCompassAndEffectTask() {
         gameLoopTask = new BukkitRunnable() {
             @Override
@@ -4072,7 +4090,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
                 Player runner = speedrunnerUuid != null ? Bukkit.getPlayer(speedrunnerUuid) : null;
                 if (runner != null && runner.isOnline() && !runner.isDead()) {
-                    lastRunnerLocations.put(runner.getWorld().getEnvironment(), runner.getLocation().clone());
+                    recordRunnerLocation(runner.getLocation());
 
                     if (gameState == GameState.IN_GAME && !trackedRunnerEffects.isEmpty()) {
                         Iterator<PotionEffectType> it = trackedRunnerEffects.iterator();
@@ -4087,7 +4105,10 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
                 }
 
                 if (gameState == GameState.IN_GAME) {
-                    checkHuntersNearEndPortal();
+                    try {
+                        checkHuntersNearEndPortal();
+                    } catch (Throwable ignored) {
+                    }
                 }
 
                 updateAllHunterCompasses(runner);
@@ -4095,39 +4116,119 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         }.runTaskTimer(this, 10L, 10L);
     }
 
+    private boolean isSameBlockLocation(Location a, Location b) {
+        if (a == null || b == null || a.getWorld() == null || b.getWorld() == null) return false;
+        return a.getWorld().getUID().equals(b.getWorld().getUID())
+                && a.getBlockX() == b.getBlockX()
+                && a.getBlockY() == b.getBlockY()
+                && a.getBlockZ() == b.getBlockZ();
+    }
+
+    private boolean isCompassAlreadyTargeting(ItemStack item, Location blockTarget) {
+        if (!isHunterCompass(item)) return false;
+        ItemMeta rawMeta = item.getItemMeta();
+        if (!(rawMeta instanceof CompassMeta)) return false;
+        CompassMeta meta = (CompassMeta) rawMeta;
+        return meta.hasLodestone()
+                && !meta.isLodestoneTracked()
+                && isSameBlockLocation(meta.getLodestone(), blockTarget);
+    }
+
     private void updateAllHunterCompasses(Player runner) {
         for (UUID hunterId : hunterUuids) {
             Player hunter = Bukkit.getPlayer(hunterId);
             if (hunter == null || !hunter.isOnline()) continue;
 
-            Location targetLoc = resolveCompassTargetForHunter(hunter, runner);
-            if (targetLoc == null) continue;
+            try {
+                Location targetLoc = resolveCompassTargetForHunter(hunter, runner);
+                if (targetLoc == null || targetLoc.getWorld() == null) continue;
 
-            hunter.setCompassTarget(targetLoc);
+                World hunterWorld = hunter.getWorld();
+                if (!targetLoc.getWorld().getUID().equals(hunterWorld.getUID())) continue;
 
-            for (ItemStack item : hunter.getInventory().getContents()) {
-                if (isHunterCompass(item)) {
-                    CompassMeta meta = (CompassMeta) item.getItemMeta();
-                    if (meta != null) {
-                        meta.setLodestone(targetLoc);
-                        meta.setLodestoneTracked(false);
-                        item.setItemMeta(meta);
+                Location blockTarget = new Location(
+                        hunterWorld,
+                        targetLoc.getBlockX(),
+                        targetLoc.getBlockY(),
+                        targetLoc.getBlockZ()
+                );
+
+                if (hunterWorld.getEnvironment() == World.Environment.NORMAL) {
+                    hunter.setCompassTarget(blockTarget);
+                }
+
+                org.bukkit.inventory.PlayerInventory inv = hunter.getInventory();
+                int size = inv.getSize();
+                for (int slot = 0; slot < size; slot++) {
+                    ItemStack item = inv.getItem(slot);
+                    if (isHunterCompass(item) && !isCompassAlreadyTargeting(item, blockTarget)) {
+                        inv.setItem(slot, createHunterCompass(blockTarget));
                     }
                 }
+
+                ItemStack offHand = inv.getItemInOffHand();
+                if (isHunterCompass(offHand) && !isCompassAlreadyTargeting(offHand, blockTarget)) {
+                    inv.setItemInOffHand(createHunterCompass(blockTarget));
+                }
+            } catch (Throwable ignored) {
             }
         }
     }
 
     private Location resolveCompassTargetForHunter(Player hunter, Player runner) {
         World hunterWorld = hunter.getWorld();
-        if (runner != null && runner.isOnline() && runner.getWorld().equals(hunterWorld)) {
+        UUID hunterWorldUid = hunterWorld.getUID();
+
+        // 1. Если спидранер онлайн, жив и в том же мире — показываем его текущую позицию
+        if (runner != null && runner.isOnline() && !runner.isDead()
+                && runner.getWorld().getUID().equals(hunterWorldUid)) {
             return runner.getLocation();
         }
+
+        // 2. Если охотник в Обычном мире, а спидранер сейчас в Незере — показываем портал спидранера в Обычном мире
+        if (hunterWorld.getEnvironment() == World.Environment.NORMAL
+                && runner != null && runner.isOnline()
+                && runner.getWorld().getEnvironment() == World.Environment.NETHER
+                && runnerOverworldPortalCenter != null
+                && runnerOverworldPortalCenter.getWorld() != null
+                && runnerOverworldPortalCenter.getWorld().getUID().equals(hunterWorldUid)) {
+            return runnerOverworldPortalCenter;
+        }
+
+        // 3. Последняя сохранённая позиция спидранера именно в этом мире (по UUID мира)
+        Location lastInExactWorld = lastRunnerLocationsByWorld.get(hunterWorldUid);
+        if (lastInExactWorld != null && lastInExactWorld.getWorld() != null
+                && lastInExactWorld.getWorld().getUID().equals(hunterWorldUid)) {
+            return lastInExactWorld;
+        }
+
+        // 4. Запасной вариант по типу измерения (если совпадает мир)
         Location lastInDimension = lastRunnerLocations.get(hunterWorld.getEnvironment());
-        if (lastInDimension != null && lastInDimension.getWorld() != null && lastInDimension.getWorld().equals(hunterWorld)) {
+        if (lastInDimension != null && lastInDimension.getWorld() != null
+                && lastInDimension.getWorld().getUID().equals(hunterWorldUid)) {
             return lastInDimension;
         }
-        return chosenStartLocation != null ? chosenStartLocation : hunterWorld.getSpawnLocation();
+
+        // 5. Если спидранер уже был в портале этого измерения — показываем его портал
+        if (hunterWorld.getEnvironment() == World.Environment.NORMAL
+                && runnerOverworldPortalCenter != null
+                && runnerOverworldPortalCenter.getWorld() != null
+                && runnerOverworldPortalCenter.getWorld().getUID().equals(hunterWorldUid)) {
+            return runnerOverworldPortalCenter;
+        }
+        if (hunterWorld.getEnvironment() == World.Environment.NETHER
+                && runnerInitialNetherPortalCenter != null
+                && runnerInitialNetherPortalCenter.getWorld() != null
+                && runnerInitialNetherPortalCenter.getWorld().getUID().equals(hunterWorldUid)) {
+            return runnerInitialNetherPortalCenter;
+        }
+
+        // 6. Если спидранер ещё ни разу не был в этом мире — точка старта или спавн мира
+        if (chosenStartLocation != null && chosenStartLocation.getWorld() != null
+                && chosenStartLocation.getWorld().getUID().equals(hunterWorldUid)) {
+            return chosenStartLocation;
+        }
+        return hunterWorld.getSpawnLocation();
     }
 
     private void announceEffectExpired(PotionEffectType type) {
@@ -4371,7 +4472,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
                     return;
                 }
 
-                lastRunnerLocations.put(world.getEnvironment(), to.clone());
+                recordRunnerLocation(to);
             }
         }
     }
@@ -4383,25 +4484,42 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         World fromWorld = from.getWorld();
         if (fromWorld == null) return;
 
+        boolean isSpeedrunner = speedrunnerUuid != null && speedrunnerUuid.equals(player.getUniqueId());
+
+        // Единственное ограничение на порталы: спидранер обязан вернуться из Незера в тот же портал, через который заходил
+        if (isSpeedrunner
+                && gameState == GameState.IN_GAME
+                && event.getCause() == PlayerTeleportEvent.TeleportCause.NETHER_PORTAL
+                && fromWorld.getEnvironment() == World.Environment.NETHER) {
+            if (!runnerInitialNetherPortalBlocks.isEmpty() && !isLocationInInitialNetherPortal(from)) {
+                event.setCancelled(true);
+                sendWrongPortalWarning(player);
+                return;
+            }
+        }
+
+        // Не трогаем ванильную привязку порталов! Подставляем мир только если активен кастомный Overworld (/sp restart)
+        // или ванильный event.getTo() не смог определить целевой мир.
         if (event.getCause() == PlayerTeleportEvent.TeleportCause.NETHER_PORTAL) {
             if (fromWorld.getEnvironment() == World.Environment.NORMAL) {
                 World nether = getNetherWorld();
                 if (nether != null && (event.getTo() == null || event.getTo().getWorld() == null)) {
-                    Location target = new Location(nether, from.getX() / 8.0, Math.max(32.0, Math.min(118.0, from.getY())), from.getZ() / 8.0);
+                    double targetY = Math.max(32.0, Math.min(118.0, from.getY()));
+                    Location target = new Location(nether, from.getX() / 8.0, targetY, from.getZ() / 8.0, from.getYaw(), from.getPitch());
                     event.setTo(target);
                     event.setCanCreatePortal(true);
+                    event.setSearchRadius(128);
+                    event.setCreationRadius(16);
                 }
             } else if (fromWorld.getEnvironment() == World.Environment.NETHER) {
                 World overworld = getMainOverworld();
-                if (overworld != null) {
-                    Location savedOwPortal = lastRunnerLocations.get(World.Environment.NORMAL);
-                    if (savedOwPortal != null && savedOwPortal.getWorld() != null && savedOwPortal.getWorld().equals(overworld)) {
-                        event.setTo(savedOwPortal);
-                    } else if (event.getTo() == null || !overworld.equals(event.getTo().getWorld())) {
-                        Location target = new Location(overworld, from.getX() * 8.0, from.getY(), from.getZ() * 8.0);
-                        event.setTo(target);
-                        event.setCanCreatePortal(true);
-                    }
+                if (overworld != null && (event.getTo() == null || event.getTo().getWorld() == null || !overworld.equals(event.getTo().getWorld()))) {
+                    double clampedY = Math.max(overworld.getMinHeight() + 8.0, Math.min(overworld.getMaxHeight() - 16.0, from.getY()));
+                    Location target = new Location(overworld, from.getX() * 8.0, clampedY, from.getZ() * 8.0, from.getYaw(), from.getPitch());
+                    event.setTo(target);
+                    event.setCanCreatePortal(true);
+                    event.setSearchRadius(128);
+                    event.setCreationRadius(16);
                 }
             }
         } else if (event.getCause() == PlayerTeleportEvent.TeleportCause.END_PORTAL) {
@@ -4410,10 +4528,21 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
                 if (endWorld != null && (event.getTo() == null || event.getTo().getWorld() == null)) {
                     event.setTo(endWorld.getSpawnLocation());
                 }
+            } else if (fromWorld.getEnvironment() == World.Environment.THE_END) {
+                World overworld = getMainOverworld();
+                if (overworld != null && (event.getTo() == null || event.getTo().getWorld() == null || !overworld.equals(event.getTo().getWorld()))) {
+                    Location target = (chosenStartLocation != null && overworld.equals(chosenStartLocation.getWorld()))
+                            ? chosenStartLocation.clone()
+                            : overworld.getSpawnLocation();
+                    event.setTo(target);
+                }
             }
         }
 
-        if (speedrunnerUuid == null || !speedrunnerUuid.equals(player.getUniqueId())) return;
+        if (!isSpeedrunner) return;
+
+        // Сохраняем точку входа спидранера в портал для компасов охотников и команды /portal
+        recordRunnerLocation(from);
 
         if (gameState == GameState.IN_GAME) {
             if (event.getCause() == PlayerTeleportEvent.TeleportCause.END_PORTAL
@@ -4423,44 +4552,27 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
             if (fromWorld.getEnvironment() == World.Environment.NORMAL
                     && event.getCause() == PlayerTeleportEvent.TeleportCause.NETHER_PORTAL) {
+                runnerOverworldPortalBlocks.clear();
                 collectPortalBlocksAround(from, 5, runnerOverworldPortalBlocks);
                 runnerOverworldPortalCenter = from.clone();
 
-                Location to = event.getTo();
-                if (to != null && to.getWorld() != null && to.getWorld().getEnvironment() == World.Environment.NETHER) {
-                    Bukkit.getScheduler().runTaskLater(this, () -> {
-                        Player runner = Bukkit.getPlayer(speedrunnerUuid);
-                        if (runner != null && runner.getWorld().getEnvironment() == World.Environment.NETHER) {
-                            if (runnerInitialNetherPortalBlocks.isEmpty()) {
-                                runnerInitialNetherPortalCenter = runner.getLocation().clone();
-                                collectPortalBlocksAround(runner.getLocation(), 6, runnerInitialNetherPortalBlocks);
-                            }
-                        }
-                    }, 2L);
-                }
-            }
-
-            if (fromWorld.getEnvironment() == World.Environment.NETHER) {
-                if (!runnerInitialNetherPortalBlocks.isEmpty() && !isLocationInInitialNetherPortal(from)) {
-                    event.setCancelled(true);
-                    sendWrongPortalWarning(player);
-                    return;
-                }
+                // Сбрасываем предыдущий портал в Незере, чтобы при входе зафиксировался именно тот портал, в который вошёл спидранер
+                runnerInitialNetherPortalBlocks.clear();
+                runnerInitialNetherPortalCenter = null;
             }
         }
-
-        lastRunnerLocations.put(fromWorld.getEnvironment(), from.clone());
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onPlayerChangedWorld(PlayerChangedWorldEvent event) {
         Player player = event.getPlayer();
         World currentWorld = player.getWorld();
+        World fromWorld = event.getFrom();
 
         if (gameState == GameState.IN_GAME) {
             setLocatorBarInWorld(currentWorld, false);
 
-            // Проверка входа в Энд (v1.8.0)
+            // Проверка входа в Энд (v1.8.1)
             if (currentWorld.getEnvironment() == World.Environment.THE_END) {
                 if (speedrunnerUuid != null && speedrunnerUuid.equals(player.getUniqueId())) {
                     speedrunnerEnteredEnd = true;
@@ -4474,21 +4586,35 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         if (speedrunnerUuid != null && speedrunnerUuid.equals(player.getUniqueId())) {
             Location current = player.getLocation();
             if (current.getWorld() != null) {
-                lastRunnerLocations.put(current.getWorld().getEnvironment(), current.clone());
+                recordRunnerLocation(current);
 
                 if (gameState == GameState.IN_GAME
-                        && current.getWorld().getEnvironment() == World.Environment.NETHER
-                        && runnerInitialNetherPortalBlocks.isEmpty()) {
+                        && fromWorld.getEnvironment() == World.Environment.NORMAL
+                        && currentWorld.getEnvironment() == World.Environment.NETHER) {
+                    runnerInitialNetherPortalBlocks.clear();
                     runnerInitialNetherPortalCenter = current.clone();
-                    collectPortalBlocksAround(current, 6, runnerInitialNetherPortalBlocks);
+                    collectPortalBlocksAround(runnerInitialNetherPortalCenter, 6, runnerInitialNetherPortalBlocks);
+
+                    final Location arrivalPortalCenter = runnerInitialNetherPortalCenter.clone();
                     Bukkit.getScheduler().runTaskLater(this, () -> {
-                        Player runner = Bukkit.getPlayer(speedrunnerUuid);
-                        if (runner != null && runner.getWorld().getEnvironment() == World.Environment.NETHER) {
-                            collectPortalBlocksAround(runner.getLocation(), 6, runnerInitialNetherPortalBlocks);
+                        if (gameState == GameState.IN_GAME && arrivalPortalCenter.getWorld() != null) {
+                            collectPortalBlocksAround(arrivalPortalCenter, 6, runnerInitialNetherPortalBlocks);
                         }
-                    }, 3L);
+                    }, 2L);
                 }
             }
+        }
+
+        // Немедленно обновляем компасы охотников при смене измерения спидранером или охотником
+        if (gameState == GameState.IN_GAME) {
+            Player runner = speedrunnerUuid != null ? Bukkit.getPlayer(speedrunnerUuid) : null;
+            updateAllHunterCompasses(runner);
+            Bukkit.getScheduler().runTaskLater(this, () -> {
+                if (gameState == GameState.IN_GAME) {
+                    Player r = speedrunnerUuid != null ? Bukkit.getPlayer(speedrunnerUuid) : null;
+                    updateAllHunterCompasses(r);
+                }
+            }, 1L);
         }
     }
 
@@ -4518,10 +4644,24 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         }
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void onBlockCanBuild(BlockCanBuildEvent event) {
+        Player player = event.getPlayer();
+        if (player == null) return;
+        if (isManhuntUiItem(player.getInventory().getItemInMainHand())
+                || isManhuntUiItem(player.getInventory().getItemInOffHand())) {
+            event.setBuildable(false);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST)
     public void onBlockPlace(BlockPlaceEvent event) {
         if (isManhuntUiItem(event.getItemInHand())) {
+            event.setBuild(false);
             event.setCancelled(true);
+            return;
+        }
+        if (event.isCancelled()) {
             return;
         }
         if (gamePaused
@@ -4530,6 +4670,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
                 || isPreparationStage()
                 || gameState == GameState.COUNTDOWN
                 || gameState == GameState.PRE_HIT_WAIT) {
+            event.setBuild(false);
             event.setCancelled(true);
             return;
         }
@@ -4655,7 +4796,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         }
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST)
+    @EventHandler(priority = EventPriority.LOWEST)
     public void onPlayerInteract(PlayerInteractEvent event) {
         if (gamePaused || longTermStopped || gameState == GameState.REPLAYING_DEATH) {
             event.setCancelled(true);
@@ -4667,10 +4808,29 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             ItemStack item = event.getItem();
             String uiTag = getUiItemTag(item);
             if (uiTag != null) {
+                // Полностью блокируем установку блока и взаимодействие с блоком (в том числе в Creative/Survival)
+                event.setUseInteractedBlock(Event.Result.DENY);
+                event.setUseItemInHand(Event.Result.DENY);
                 event.setCancelled(true);
+
+                Player player = event.getPlayer();
                 if (event.getHand() == EquipmentSlot.HAND) {
-                    handleUiItemRightClick(event.getPlayer(), uiTag);
+                    handleUiItemRightClick(player, uiTag);
                 }
+                if (action == Action.RIGHT_CLICK_BLOCK) {
+                    Bukkit.getScheduler().runTask(this, player::updateInventory);
+                }
+                return;
+            }
+
+            // Не даём охотнику случайно привязать Компас Охотника к блоку Магнетита
+            if (action == Action.RIGHT_CLICK_BLOCK
+                    && event.getClickedBlock() != null
+                    && event.getClickedBlock().getType() == Material.LODESTONE
+                    && isHunterCompass(item)) {
+                event.setUseInteractedBlock(Event.Result.DENY);
+                event.setUseItemInHand(Event.Result.DENY);
+                event.setCancelled(true);
                 return;
             }
         }
@@ -4774,12 +4934,26 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
         if (gameState == GameState.IN_GAME) {
             removeAllUiItems(p);
+            if (p.getGameMode() == GameMode.ADVENTURE) {
+                p.setGameMode(GameMode.SURVIVAL);
+            }
+            if (hunterUuids.contains(p.getUniqueId())) {
+                Bukkit.getScheduler().runTaskLater(this, () -> {
+                    if (gameState == GameState.IN_GAME && p.isOnline()) {
+                        Player runner = speedrunnerUuid != null ? Bukkit.getPlayer(speedrunnerUuid) : null;
+                        updateAllHunterCompasses(runner);
+                    }
+                }, 1L);
+            }
             return;
         }
 
         if (isPreparationStage() && chosenStartLocation != null) {
             p.teleport(chosenStartLocation);
             setPlayerRespawnPoint(p, chosenStartLocation);
+            if (!(gameState == GameState.PICKING_PLACE && speedrunnerUuid != null && speedrunnerUuid.equals(p.getUniqueId()))) {
+                p.setGameMode(GameMode.ADVENTURE);
+            }
             PotionEffectType sat = resolvePotionEffect("saturation", "SATURATION");
             if (sat != null) {
                 p.addPotionEffect(new PotionEffect(sat, 20 * 60 * 60 * 24, 255, false, false, false));
@@ -4800,8 +4974,10 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
                 giveReadyUnreadyHotbar(p);
             }
         } else if (gameState == GameState.COUNTDOWN) {
+            p.setGameMode(GameMode.ADVENTURE);
             giveReadyUnreadyHotbar(p);
         } else if (gameState == GameState.PRE_HIT_WAIT) {
+            p.setGameMode(GameMode.ADVENTURE);
             removeAllUiItems(p);
         }
     }
@@ -4892,10 +5068,17 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         }
 
         if (hunterUuids.contains(player.getUniqueId()) && gameState == GameState.IN_GAME) {
-            Bukkit.getScheduler().runTaskLater(this, () -> giveHunterCompass(player), 1L);
-        }
-        if (isPreparationStage()) {
             Bukkit.getScheduler().runTaskLater(this, () -> {
+                giveHunterCompass(player);
+                Player runner = speedrunnerUuid != null ? Bukkit.getPlayer(speedrunnerUuid) : null;
+                updateAllHunterCompasses(runner);
+            }, 1L);
+        }
+        if (isPreparationStage() || gameState == GameState.COUNTDOWN || gameState == GameState.PRE_HIT_WAIT) {
+            Bukkit.getScheduler().runTaskLater(this, () -> {
+                if (!(gameState == GameState.PICKING_PLACE && speedrunnerUuid != null && speedrunnerUuid.equals(player.getUniqueId()))) {
+                    player.setGameMode(GameMode.ADVENTURE);
+                }
                 PotionEffectType sat = resolvePotionEffect("saturation", "SATURATION");
                 if (sat != null) {
                     player.addPotionEffect(new PotionEffect(sat, 20 * 60 * 60 * 24, 255, false, false, false));
@@ -5075,6 +5258,10 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     // =========================================================================
 
     private ItemStack createHunterCompass() {
+        return createHunterCompass(null);
+    }
+
+    private ItemStack createHunterCompass(Location blockTarget) {
         ItemStack compass = new ItemStack(Material.COMPASS, 1);
         CompassMeta meta = (CompassMeta) compass.getItemMeta();
         if (meta != null) {
@@ -5083,6 +5270,10 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
                     ChatColor.GRAY + "Указывает на спидранера",
                     ChatColor.GRAY + "или последний портал его измерения."
             ));
+            if (blockTarget != null && blockTarget.getWorld() != null) {
+                meta.setLodestone(blockTarget);
+                meta.setLodestoneTracked(false);
+            }
             meta.getPersistentDataContainer().set(compassKey, PersistentDataType.BYTE, (byte) 1);
             compass.setItemMeta(meta);
         }
@@ -5100,14 +5291,19 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
                 return true;
             }
         }
-        return false;
+        return isHunterCompass(player.getInventory().getItemInOffHand());
     }
 
     private void giveHunterCompass(Player hunter) {
         if (hasHunterCompass(hunter)) {
             return;
         }
-        hunter.getInventory().addItem(createHunterCompass());
+        Player runner = speedrunnerUuid != null ? Bukkit.getPlayer(speedrunnerUuid) : null;
+        Location targetLoc = resolveCompassTargetForHunter(hunter, runner);
+        Location blockTarget = (targetLoc != null && targetLoc.getWorld() != null && targetLoc.getWorld().getUID().equals(hunter.getWorld().getUID()))
+                ? new Location(hunter.getWorld(), targetLoc.getBlockX(), targetLoc.getBlockY(), targetLoc.getBlockZ())
+                : null;
+        hunter.getInventory().addItem(createHunterCompass(blockTarget));
     }
 
     private void removeHunterCompass(Player player) {
@@ -5116,6 +5312,9 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             if (isHunterCompass(contents[i])) {
                 player.getInventory().setItem(i, null);
             }
+        }
+        if (isHunterCompass(player.getInventory().getItemInOffHand())) {
+            player.getInventory().setItemInOffHand(null);
         }
     }
 
@@ -5243,6 +5442,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         huntersWarnedNearEndPortal.clear();
         wipeDropsOnNextDeath.clear();
         lastRunnerLocations.clear();
+        lastRunnerLocationsByWorld.clear();
         trackedRunnerEffects.clear();
         runnerOverworldPortalBlocks.clear();
         runnerOverworldPortalCenter = null;

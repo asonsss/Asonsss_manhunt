@@ -1,8 +1,8 @@
 name: Asonsss_manhunt
-version: '1.8.0'
+version: '1.8.1'
 main: me.asonsss.manhunt.AsonsssManhunt
 api-version: '1.21'
-description: Manhunt plugin v1.8.0 for Paper 26.3 with pickplace timer, 2-use /sp restart, self-service role/difficulty/ready blocks, /portal, /stronghold, and End portal rule
+description: Manhunt plugin v1.8.1 for Paper 26.3 with vanilla portal linking, fixed Paper 1.21+ hunter compasses, unplaceable preparation UI blocks, pickplace timer, /portal, /stronghold, and End portal rule
 commands:
   manhunt:
     description: Основная команда управления Manhunt
