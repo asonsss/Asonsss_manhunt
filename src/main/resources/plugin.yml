@@ -1,11 +1,11 @@
 name: Asonsss_manhunt
-version: '1.8.1'
+version: '1.8.2'
 main: me.asonsss.manhunt.AsonsssManhunt
 api-version: '1.21'
-description: Manhunt plugin v1.8.1 for Paper 26.3 with vanilla portal linking, fixed Paper 1.21+ hunter compasses, unplaceable preparation UI blocks, pickplace timer, /portal, /stronghold, and End portal rule
+description: Manhunt plugin v1.8.2 for Paper 26.3 with full world wipe (/manhunt game restart), rebalanced difficulty modes, FOV-free starting Speed V, vanilla portal linking, and fixed hunter compasses
 commands:
   manhunt:
-    description: Основная команда управления Manhunt
+    description: Основная команда управления Manhunt (включая полный сброс мира /manhunt game restart)
     aliases: [speedrun]
     usage: /manhunt <game|speedruner|hunter|difficulty|info> ...
   sp:
@@ -21,11 +21,11 @@ commands:
     description: Найти ближайшую крепость Незера (только для спидранера на сложности Easy)
     usage: /fortrest
   portal:
-    description: Показать координаты своего портала и подсветить окантовку фиолетовым на 5 сек (Easy, Medium)
+    description: Показать координаты своего портала и подсветить окантовку фиолетовым на 5 сек (Easy)
     aliases: [pr]
     usage: /portal
   stronghold:
-    description: Показать XZ самого дальнего блока крепости в Энд в радиусе 500 блоков (Easy)
+    description: Найти координаты крепости в Энд в радиусе 500 блоков (Easy)
     aliases: [st]
     usage: /stronghold
   pause:
