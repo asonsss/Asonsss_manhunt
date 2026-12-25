@@ -29,17 +29,27 @@ import org.bukkit.command.PluginCommand;
 import org.bukkit.command.TabCompleter;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.entity.AbstractVillager;
+import org.bukkit.entity.Allay;
+import org.bukkit.entity.Ambient;
+import org.bukkit.entity.Animals;
+import org.bukkit.entity.AreaEffectCloud;
 import org.bukkit.entity.ArmorStand;
 import org.bukkit.entity.BlockDisplay;
+import org.bukkit.entity.Display;
 import org.bukkit.entity.EnderDragon;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
+import org.bukkit.entity.ExperienceOrb;
+import org.bukkit.entity.Hanging;
 import org.bukkit.entity.Item;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Mob;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Pose;
 import org.bukkit.entity.Projectile;
+import org.bukkit.entity.Snowman;
+import org.bukkit.entity.WaterMob;
 import org.bukkit.event.Event;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
@@ -54,8 +64,10 @@ import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityDeathEvent;
 import org.bukkit.event.entity.EntityExplodeEvent;
 import org.bukkit.event.entity.EntityPotionEffectEvent;
+import org.bukkit.event.entity.EntityTargetLivingEntityEvent;
 import org.bukkit.event.entity.FoodLevelChangeEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
+import org.bukkit.event.entity.ProjectileLaunchEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.player.PlayerAdvancementDoneEvent;
 import org.bukkit.event.player.PlayerAnimationEvent;
@@ -63,6 +75,7 @@ import org.bukkit.event.player.PlayerBucketEmptyEvent;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerCommandPreprocessEvent;
 import org.bukkit.event.player.PlayerDropItemEvent;
+import org.bukkit.event.player.PlayerInteractEntityEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerItemConsumeEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
@@ -103,6 +116,7 @@ import org.bukkit.util.Vector;
 
 import java.io.File;
 import java.io.FileInputStream;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -127,7 +141,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 /**
- * Полный исходный код плагина: Asonsss_manhunt (Версия 1.8.2 — Совместимость с Paper 26.3)
+ * Полный исходный код плагина: Asonsss_manhunt (Версия 1.8.3 — Совместимость с Paper 26.3)
  */
 public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecutor, TabCompleter {
 
@@ -277,19 +291,14 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         final ItemStack mainHand;
         final ItemStack offHand;
 
-        PlayerSnapshot(Player p, boolean swungHand, boolean hurt) {
+        PlayerSnapshot(Player p, boolean swungHand, boolean hurt, Object cachedProfile) {
             this.uuid = p.getUniqueId();
             this.name = p.getName();
             this.displayName = p.getDisplayName();
             this.location = p.getLocation().clone();
             this.sneaking = p.isSneaking();
             this.pose = p.getPose();
-            Object prof = null;
-            try {
-                prof = p.getClass().getMethod("getPlayerProfile").invoke(p);
-            } catch (Throwable ignored) {
-            }
-            this.playerProfile = prof;
+            this.playerProfile = cachedProfile;
             this.swungHand = swungHand;
             this.hurt = hurt;
             EntityEquipment eq = p.getEquipment();
@@ -357,7 +366,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         final List<BlockChangeRecord> blockChanges = new ArrayList<>();
     }
 
-    private static final String PLUGIN_VERSION = "1.8.2";
+    private static final String PLUGIN_VERSION = "1.8.3";
     private static final String WORLD_RESET_FLAG_NAME = "pending_world_reset.flag";
     private static final float DEFAULT_WALK_SPEED = 0.2f;
     private static final float STARTING_SPEED_V_WALK_SPEED = 0.4f;
@@ -397,7 +406,9 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     private static final long PAUSE_COOLDOWN_MILLIS = 10L * 60L * 1000L;
     private static final long COMBAT_PAUSE_LOCK_MILLIS = 60L * 1000L;
     private static final int REPLAY_BUFFER_TICKS = 200;
-    private static final double REPLAY_CAPTURE_RADIUS = 32.0;
+    private static final double REPLAY_CAPTURE_RADIUS = 18.0;
+    private static final double REPLAY_BLOCK_CAPTURE_RADIUS = 20.0;
+    private static final long REPLAY_INTERACTION_WINDOW_MILLIS = 15_000L;
     private static final int OCEAN_CHECK_RADIUS = 200;
 
     // Константы v1.8.0
@@ -476,6 +487,10 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     private final List<BlockChangeRecord> pendingBlockChangesThisTick = new ArrayList<>();
     private final Set<UUID> swungHandThisTick = new HashSet<>();
     private final Set<UUID> hurtThisTick = new HashSet<>();
+    private final Map<UUID, Long> runnerInteractedEntities = new HashMap<>();
+    private final Map<UUID, Object> cachedPlayerProfiles = new HashMap<>();
+    private Method cachedGetPlayerProfileMethod = null;
+    private boolean getPlayerProfileMethodChecked = false;
     private final Map<UUID, LivingEntity> replayPlayerClones = new HashMap<>();
     private final Map<UUID, Entity> replayEntityClones = new HashMap<>();
     private final Map<UUID, ItemStack> cachedPlayerSkulls = new HashMap<>();
@@ -1593,7 +1608,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             return true;
         }
 
-        int[] farthestXZ = computeFarthestStrongholdBlockXZ(px, pz, strongholdLoc, matchedStructure);
+        int[] farthestXZ = computeFarthestStrongholdBlockFromPortalXZ(world, strongholdLoc, matchedStructure);
         player.sendMessage(ChatColor.GOLD + "[Manhunt] " + ChatColor.AQUA
                 + "На координатах "
                 + ChatColor.GREEN + "X: " + farthestXZ[0] + ", Z: " + farthestXZ[1]
@@ -1629,44 +1644,181 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         return Math.hypot(px - fallbackLoc.getX(), pz - fallbackLoc.getZ());
     }
 
-    private int[] computeFarthestStrongholdBlockXZ(double px, double pz, Location fallbackLoc, GeneratedStructure structure) {
-        int bestX = fallbackLoc.getBlockX();
-        int bestZ = fallbackLoc.getBlockZ();
-        double maxDistSq = -1.0;
-
-        if (structure != null) {
-            Collection<StructurePiece> pieces = structure.getPieces();
-            if (pieces != null && !pieces.isEmpty()) {
-                for (StructurePiece piece : pieces) {
-                    BoundingBox box = piece.getBoundingBox();
-                    int minX = (int) Math.floor(box.getMinX());
-                    int maxX = Math.max(minX, (int) Math.ceil(box.getMaxX()) - 1);
-                    int minZ = (int) Math.floor(box.getMinZ());
-                    int maxZ = Math.max(minZ, (int) Math.ceil(box.getMaxZ()) - 1);
-                    int[][] corners = {{minX, minZ}, {minX, maxZ}, {maxX, minZ}, {maxX, maxZ}};
-                    for (int[] c : corners) {
-                        double dx = (c[0] + 0.5) - px;
-                        double dz = (c[1] + 0.5) - pz;
-                        double distSq = dx * dx + dz * dz;
-                        if (distSq > maxDistSq) {
-                            maxDistSq = distSq;
-                            bestX = c[0];
-                            bestZ = c[1];
+    private boolean isPortalRoomStructurePiece(StructurePiece piece) {
+        if (piece == null) return false;
+        try {
+            Object handle = null;
+            try {
+                Method getHandle = piece.getClass().getMethod("getHandle");
+                handle = getHandle.invoke(piece);
+            } catch (Throwable ignored) {
+            }
+            if (handle == null) {
+                Class<?> cls = piece.getClass();
+                while (cls != null && handle == null) {
+                    for (Field f : cls.getDeclaredFields()) {
+                        if (f.getName().equals("handle") || f.getName().equals("piece")) {
+                            f.setAccessible(true);
+                            handle = f.get(piece);
+                            break;
                         }
                     }
+                    cls = cls.getSuperclass();
                 }
-                return new int[]{bestX, bestZ};
             }
+            if (handle != null) {
+                String className = handle.getClass().getName().toLowerCase(Locale.ROOT);
+                if (className.contains("portalroom") || className.contains("portal_room")) {
+                    return true;
+                }
+                try {
+                    Method getType = handle.getClass().getMethod("getType");
+                    Object pieceType = getType.invoke(handle);
+                    if (pieceType != null) {
+                        String typeStr = pieceType.toString().toLowerCase(Locale.ROOT);
+                        if (typeStr.contains("portal_room") || typeStr.contains("portalroom") || typeStr.contains("shpr")) {
+                            return true;
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
 
-            BoundingBox box = structure.getBoundingBox();
+    private boolean matchesPortalRoomDimensions(BoundingBox box) {
+        if (box == null) return false;
+        double wx = box.getWidthX();
+        double wy = box.getHeight();
+        double wz = box.getWidthZ();
+        if (wy < 6.5 || wy > 8.5) return false;
+        boolean orientA = wx >= 9.5 && wx <= 11.5 && wz >= 14.5 && wz <= 16.5;
+        boolean orientB = wx >= 14.5 && wx <= 16.5 && wz >= 9.5 && wz <= 11.5;
+        return orientA || orientB;
+    }
+
+    private double[] scanPieceForEndPortalFramesXZ(World world, BoundingBox box) {
+        if (world == null || box == null) return null;
+        int minX = (int) Math.floor(box.getMinX());
+        int maxX = Math.max(minX, (int) Math.ceil(box.getMaxX()));
+        int minY = Math.max(world.getMinHeight(), (int) Math.floor(box.getMinY()));
+        int maxY = Math.min(world.getMaxHeight() - 1, (int) Math.ceil(box.getMaxY()));
+        int minZ = (int) Math.floor(box.getMinZ());
+        int maxZ = Math.max(minZ, (int) Math.ceil(box.getMaxZ()));
+
+        double sumX = 0.0;
+        double sumZ = 0.0;
+        int count = 0;
+        for (int x = minX; x <= maxX; x++) {
+            for (int y = minY; y <= maxY; y++) {
+                for (int z = minZ; z <= maxZ; z++) {
+                    if (world.getBlockAt(x, y, z).getType() == Material.END_PORTAL_FRAME) {
+                        sumX += x + 0.5;
+                        sumZ += z + 0.5;
+                        count++;
+                    }
+                }
+            }
+        }
+        if (count > 0) {
+            return new double[]{sumX / count, sumZ / count};
+        }
+        return null;
+    }
+
+    private int[] computeFarthestStrongholdBlockFromPortalXZ(World world, Location fallbackLoc, GeneratedStructure structure) {
+        int bestX = fallbackLoc.getBlockX();
+        int bestZ = fallbackLoc.getBlockZ();
+
+        if (structure == null) {
+            return new int[]{bestX, bestZ};
+        }
+
+        Collection<StructurePiece> pieces = structure.getPieces();
+        if (pieces == null || pieces.isEmpty()) {
+            return new int[]{bestX, bestZ};
+        }
+
+        // 1. Определяем координаты портальной комнаты (3 уровня надёжности: NMS-тип, размеры 11x8x16, поиск END_PORTAL_FRAME)
+        StructurePiece portalPiece = null;
+        double portalX = Double.NaN;
+        double portalZ = Double.NaN;
+
+        // Уровень 1: мгновенное определение по NMS-классу PortalRoom (без прогрузки лишних чанков)
+        for (StructurePiece piece : pieces) {
+            if (isPortalRoomStructurePiece(piece)) {
+                portalPiece = piece;
+                BoundingBox pb = piece.getBoundingBox();
+                portalX = pb.getCenterX();
+                portalZ = pb.getCenterZ();
+                break;
+            }
+        }
+
+        // Уровень 2: поиск по уникальным ванильным габаритам портальной комнаты (11x8x16 / 16x8x11)
+        if (portalPiece == null) {
+            List<StructurePiece> sizeCandidates = new ArrayList<>();
+            for (StructurePiece piece : pieces) {
+                if (matchesPortalRoomDimensions(piece.getBoundingBox())) {
+                    sizeCandidates.add(piece);
+                }
+            }
+            for (StructurePiece candidate : sizeCandidates) {
+                double[] frameCenter = scanPieceForEndPortalFramesXZ(world, candidate.getBoundingBox());
+                if (frameCenter != null) {
+                    portalPiece = candidate;
+                    portalX = frameCenter[0];
+                    portalZ = frameCenter[1];
+                    break;
+                }
+            }
+            if (portalPiece == null && sizeCandidates.size() == 1) {
+                portalPiece = sizeCandidates.get(0);
+                BoundingBox pb = portalPiece.getBoundingBox();
+                portalX = pb.getCenterX();
+                portalZ = pb.getCenterZ();
+            }
+        }
+
+        // Уровень 3: резервный поиск блоков END_PORTAL_FRAME в крупных комнатах крепости
+        if (portalPiece == null) {
+            for (StructurePiece piece : pieces) {
+                BoundingBox pb = piece.getBoundingBox();
+                if (pb.getWidthX() >= 7.0 && pb.getWidthZ() >= 7.0 && pb.getHeight() >= 5.0) {
+                    double[] frameCenter = scanPieceForEndPortalFramesXZ(world, pb);
+                    if (frameCenter != null) {
+                        portalPiece = piece;
+                        portalX = frameCenter[0];
+                        portalZ = frameCenter[1];
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Уровень 4: если портальная комната повреждена генерацией, берём стартовую лестницу крепости (НЕ игрока!)
+        if (Double.isNaN(portalX) || Double.isNaN(portalZ)) {
+            portalX = fallbackLoc.getX();
+            portalZ = fallbackLoc.getZ();
+        }
+
+        // 2. Ищем самый дальний блок XZ всей крепости ИМЕННО ОТ ПОРТАЛЬНОЙ КОМНАТЫ
+        double maxDistSq = -1.0;
+        for (StructurePiece piece : pieces) {
+            if (piece == portalPiece && pieces.size() > 1) {
+                continue;
+            }
+            BoundingBox box = piece.getBoundingBox();
             int minX = (int) Math.floor(box.getMinX());
             int maxX = Math.max(minX, (int) Math.ceil(box.getMaxX()) - 1);
             int minZ = (int) Math.floor(box.getMinZ());
             int maxZ = Math.max(minZ, (int) Math.ceil(box.getMaxZ()) - 1);
             int[][] corners = {{minX, minZ}, {minX, maxZ}, {maxX, minZ}, {maxX, maxZ}};
             for (int[] c : corners) {
-                double dx = (c[0] + 0.5) - px;
-                double dz = (c[1] + 0.5) - pz;
+                double dx = (c[0] + 0.5) - portalX;
+                double dz = (c[1] + 0.5) - portalZ;
                 double distSq = dx * dx + dz * dz;
                 if (distSq > maxDistSq) {
                     maxDistSq = distSq;
@@ -2684,8 +2836,61 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     // 10-СЕКУНДНЫЙ ПОВТОР СМЕРТИ СПИДРАНЕРА (DEATH REPLAY / KILLCAM)
     // =========================================================================
 
+    private boolean isExcludedReplayEntity(Entity ent) {
+        if (ent == null || !ent.isValid()) return true;
+        // Исключаем игроков, технические сущности, валяющиеся предметы, сферы опыта и мирных мобов
+        if (ent instanceof Player
+                || ent instanceof ArmorStand
+                || ent instanceof Display
+                || ent instanceof Item
+                || ent instanceof ExperienceOrb
+                || ent instanceof Hanging
+                || ent instanceof AreaEffectCloud
+                || isMannequinEntity(ent)) {
+            return true;
+        }
+        return ent instanceof Animals
+                || ent instanceof Ambient
+                || ent instanceof WaterMob
+                || ent instanceof AbstractVillager
+                || ent instanceof Allay
+                || ent instanceof Snowman;
+    }
+
+    private void markEntityInteractedWithRunner(Entity ent) {
+        if (gameState != GameState.IN_GAME || gamePaused || longTermStopped) return;
+        if (isExcludedReplayEntity(ent)) return;
+        runnerInteractedEntities.put(ent.getUniqueId(), System.currentTimeMillis());
+    }
+
+    private Object getCachedPlayerProfile(Player p) {
+        if (p == null) return null;
+        UUID uuid = p.getUniqueId();
+        if (cachedPlayerProfiles.containsKey(uuid)) {
+            return cachedPlayerProfiles.get(uuid);
+        }
+        if (!getPlayerProfileMethodChecked) {
+            getPlayerProfileMethodChecked = true;
+            try {
+                cachedGetPlayerProfileMethod = p.getClass().getMethod("getPlayerProfile");
+            } catch (Throwable ignored) {
+            }
+        }
+        Object prof = null;
+        if (cachedGetPlayerProfileMethod != null) {
+            try {
+                prof = cachedGetPlayerProfileMethod.invoke(p);
+            } catch (Throwable ignored) {
+            }
+        }
+        cachedPlayerProfiles.put(uuid, prof);
+        return prof;
+    }
+
     private void startReplayRecordingTask() {
         replayRecordingTask = new BukkitRunnable() {
+            int pruneCounter = 0;
+
             @Override
             public void run() {
                 if (gameState != GameState.IN_GAME || gamePaused || longTermStopped) {
@@ -2704,19 +2909,43 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
                 World world = center.getWorld();
                 if (world == null) return;
 
+                double radiusSq = REPLAY_CAPTURE_RADIUS * REPLAY_CAPTURE_RADIUS;
                 ReplayFrame frame = new ReplayFrame();
 
+                // Записываем игроков и все их анимации в уменьшенном радиусе (без лишней нагрузки)
                 for (Player p : world.getPlayers()) {
-                    if (p.getLocation().distanceSquared(center) <= REPLAY_CAPTURE_RADIUS * REPLAY_CAPTURE_RADIUS) {
+                    if (p.getLocation().distanceSquared(center) <= radiusSq) {
                         boolean swung = swungHandThisTick.contains(p.getUniqueId());
                         boolean hurt = hurtThisTick.contains(p.getUniqueId());
-                        frame.players.add(new PlayerSnapshot(p, swung, hurt));
+                        frame.players.add(new PlayerSnapshot(p, swung, hurt, getCachedPlayerProfile(p)));
                     }
                 }
 
-                for (Entity ent : world.getNearbyEntities(center, REPLAY_CAPTURE_RADIUS, REPLAY_CAPTURE_RADIUS, REPLAY_CAPTURE_RADIUS)) {
-                    if (ent instanceof Player || ent instanceof ArmorStand || ent instanceof BlockDisplay || isMannequinEntity(ent)) continue;
-                    frame.entities.add(new EntitySnapshot(ent));
+                // Оптимизация v1.8.3: без тяжёлого getNearbyEntities каждый тик!
+                // Записываем ТОЛЬКО немирных мобов и снаряды, которые реально взаимодействовали со спидранером.
+                if (!runnerInteractedEntities.isEmpty()) {
+                    long now = System.currentTimeMillis();
+                    boolean shouldPrune = (++pruneCounter >= 20);
+                    if (shouldPrune) pruneCounter = 0;
+
+                    Iterator<Map.Entry<UUID, Long>> it = runnerInteractedEntities.entrySet().iterator();
+                    while (it.hasNext()) {
+                        Map.Entry<UUID, Long> entry = it.next();
+                        if (now - entry.getValue() > REPLAY_INTERACTION_WINDOW_MILLIS) {
+                            it.remove();
+                            continue;
+                        }
+                        Entity ent = Bukkit.getEntity(entry.getKey());
+                        if (ent == null || !ent.isValid() || ent.isDead() || isExcludedReplayEntity(ent)) {
+                            if (shouldPrune || ent == null || !ent.isValid() || ent.isDead()) {
+                                it.remove();
+                            }
+                            continue;
+                        }
+                        if (ent.getWorld().equals(world) && ent.getLocation().distanceSquared(center) <= radiusSq) {
+                            frame.entities.add(new EntitySnapshot(ent));
+                        }
+                    }
                 }
 
                 if (!pendingBlockChangesThisTick.isEmpty()) {
@@ -2739,7 +2968,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         if (gameState != GameState.IN_GAME || gamePaused || longTermStopped || block == null) return;
         Player runner = speedrunnerUuid != null ? Bukkit.getPlayer(speedrunnerUuid) : null;
         if (runner != null && runner.getWorld().equals(block.getWorld())) {
-            if (runner.getLocation().distanceSquared(block.getLocation()) <= 40.0 * 40.0) {
+            if (runner.getLocation().distanceSquared(block.getLocation()) <= REPLAY_BLOCK_CAPTURE_RADIUS * REPLAY_BLOCK_CAPTURE_RADIUS) {
                 pendingBlockChangesThisTick.add(new BlockChangeRecord(BlockPos.of(block), beforeData, afterData));
             }
         }
@@ -2758,6 +2987,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         gameState = GameState.REPLAYING_DEATH;
         final List<ReplayFrame> framesToPlay = new ArrayList<>(replayFrames);
         replayFrames.clear();
+        runnerInteractedEntities.clear();
 
         rollbackReplayBlocks(framesToPlay);
 
@@ -3854,6 +4084,8 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         runnerInitialNetherPortalBlocks.clear();
         runnerInitialNetherPortalCenter = null;
         replayFrames.clear();
+        runnerInteractedEntities.clear();
+        cachedPlayerProfiles.clear();
         frozenLocationsDuringStop.clear();
         elapsedGameSeconds = 0L;
         pauseCooldownEndMillis = 0L;
@@ -4141,6 +4373,8 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         runnerInitialNetherPortalBlocks.clear();
         runnerInitialNetherPortalCenter = null;
         replayFrames.clear();
+        runnerInteractedEntities.clear();
+        cachedPlayerProfiles.clear();
         pendingBlockChangesThisTick.clear();
 
         removeWaitingBox();
@@ -4988,17 +5222,81 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             }
         }
 
-        if (gameState == GameState.IN_GAME && event.getEntity() instanceof Player) {
-            Player victim = (Player) event.getEntity();
-            Player attacker = resolveAttackerPlayer(event.getDamager());
-            if (attacker != null && !attacker.getUniqueId().equals(victim.getUniqueId())) {
-                boolean attackerIsRunner = speedrunnerUuid != null && speedrunnerUuid.equals(attacker.getUniqueId());
-                boolean victimIsRunner = speedrunnerUuid != null && speedrunnerUuid.equals(victim.getUniqueId());
+        if (gameState == GameState.IN_GAME) {
+            Entity victimEntity = event.getEntity();
+            Entity damagerEntity = event.getDamager();
+            boolean victimIsRunner = speedrunnerUuid != null && speedrunnerUuid.equals(victimEntity.getUniqueId());
+            Player attacker = resolveAttackerPlayer(damagerEntity);
+            boolean attackerIsRunner = attacker != null && speedrunnerUuid != null && speedrunnerUuid.equals(attacker.getUniqueId());
+
+            // Отслеживаем немирных мобов и снаряды, которые взаимодействовали со спидранером, для лёгкого реплея (v1.8.3)
+            if (victimIsRunner) {
+                markEntityInteractedWithRunner(damagerEntity);
+                if (damagerEntity instanceof Projectile) {
+                    ProjectileSource src = ((Projectile) damagerEntity).getShooter();
+                    if (src instanceof Entity) {
+                        markEntityInteractedWithRunner((Entity) src);
+                    }
+                }
+            } else if (attackerIsRunner) {
+                markEntityInteractedWithRunner(victimEntity);
+                if (damagerEntity instanceof Projectile) {
+                    markEntityInteractedWithRunner(damagerEntity);
+                }
+            }
+
+            if (victimEntity instanceof Player && attacker != null && !attacker.getUniqueId().equals(victimEntity.getUniqueId())) {
                 boolean attackerIsHunter = hunterUuids.contains(attacker.getUniqueId());
-                boolean victimIsHunter = hunterUuids.contains(victim.getUniqueId());
+                boolean victimIsHunter = hunterUuids.contains(victimEntity.getUniqueId());
 
                 if ((attackerIsRunner && victimIsHunter) || (attackerIsHunter && victimIsRunner)) {
                     combatCooldownEndMillis = System.currentTimeMillis() + COMBAT_PAUSE_LOCK_MILLIS;
+                }
+            }
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onEntityTargetLivingEntity(EntityTargetLivingEntityEvent event) {
+        if (gameState != GameState.IN_GAME || gamePaused || longTermStopped) return;
+        if (speedrunnerUuid == null || event.getTarget() == null) return;
+        if (speedrunnerUuid.equals(event.getTarget().getUniqueId())) {
+            markEntityInteractedWithRunner(event.getEntity());
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onPlayerInteractEntity(PlayerInteractEntityEvent event) {
+        if (gameState != GameState.IN_GAME || gamePaused || longTermStopped) return;
+        if (speedrunnerUuid != null && speedrunnerUuid.equals(event.getPlayer().getUniqueId())) {
+            markEntityInteractedWithRunner(event.getRightClicked());
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onProjectileLaunch(ProjectileLaunchEvent event) {
+        if (gameState != GameState.IN_GAME || gamePaused || longTermStopped || speedrunnerUuid == null) return;
+        Projectile projectile = event.getEntity();
+        Player runner = Bukkit.getPlayer(speedrunnerUuid);
+        if (runner == null || !runner.isOnline() || !runner.getWorld().equals(projectile.getWorld())) return;
+        if (projectile.getLocation().distanceSquared(runner.getLocation()) > REPLAY_CAPTURE_RADIUS * REPLAY_CAPTURE_RADIUS) {
+            return;
+        }
+        ProjectileSource source = projectile.getShooter();
+        if (source instanceof Player) {
+            UUID shooterId = ((Player) source).getUniqueId();
+            if (speedrunnerUuid.equals(shooterId) || hunterUuids.contains(shooterId)) {
+                markEntityInteractedWithRunner(projectile);
+            }
+        } else if (source instanceof Entity) {
+            Entity shooterEnt = (Entity) source;
+            if (runnerInteractedEntities.containsKey(shooterEnt.getUniqueId())) {
+                markEntityInteractedWithRunner(projectile);
+            } else if (shooterEnt instanceof Mob) {
+                LivingEntity target = ((Mob) shooterEnt).getTarget();
+                if (target != null && speedrunnerUuid.equals(target.getUniqueId())) {
+                    markEntityInteractedWithRunner(shooterEnt);
+                    markEntityInteractedWithRunner(projectile);
                 }
             }
         }
@@ -5713,6 +6011,8 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         runnerInitialNetherPortalBlocks.clear();
         runnerInitialNetherPortalCenter = null;
         replayFrames.clear();
+        runnerInteractedEntities.clear();
+        cachedPlayerProfiles.clear();
         pendingBlockChangesThisTick.clear();
         frozenLocationsDuringStop.clear();
         elapsedGameSeconds = 0L;

@@ -1,8 +1,8 @@
 name: Asonsss_manhunt
-version: '1.8.2'
+version: '1.8.3'
 main: me.asonsss.manhunt.AsonsssManhunt
 api-version: '1.21'
-description: Manhunt plugin v1.8.2 for Paper 26.3 with full world wipe (/manhunt game restart), rebalanced difficulty modes, FOV-free starting Speed V, vanilla portal linking, and fixed hunter compasses
+description: Manhunt plugin v1.8.3 for Paper 26.3 with portal-room-relative /stronghold, optimized low-overhead death replay, full world wipe, rebalanced difficulties, and FOV-free starting Speed V
 commands:
   manhunt:
     description: Основная команда управления Manhunt (включая полный сброс мира /manhunt game restart)
