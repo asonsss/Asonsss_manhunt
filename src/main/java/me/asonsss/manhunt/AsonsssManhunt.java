@@ -142,7 +142,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 /**
- * Полный исходный код плагина: Asonsss_manhunt (Версия 1.8.4 — Совместимость с Paper 26.3)
+ * Полный исходный код плагина: Asonsss_manhunt (Версия 1.8.5 — Совместимость с Paper 26.3)
  */
 public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecutor, TabCompleter {
 
@@ -160,23 +160,25 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     }
 
     public enum DifficultyMode {
-        EASY("EASY", ChatColor.GREEN, 30.0, 10000.0, 1000.0),
-        MEDIUM("MEDIUM", ChatColor.YELLOW, 30.0, 9000.0, 500.0),
-        HARD("HARD", ChatColor.RED, 20.0, 8000.0, 500.0),
-        IMPOSSIBLE("IMPOSSIBLE", ChatColor.DARK_PURPLE, 20.0, 30000000.0, 500.0);
+        EASY("EASY", ChatColor.GREEN, 30.0, 10000.0, 1000.0, 300),
+        MEDIUM("MEDIUM", ChatColor.YELLOW, 30.0, 9000.0, 1000.0, 240),
+        HARD("HARD", ChatColor.RED, 20.0, 8000.0, 1000.0, 180),
+        IMPOSSIBLE("IMPOSSIBLE", ChatColor.DARK_PURPLE, 20.0, 30000000.0, 1000.0, 120);
 
         private final String displayName;
         private final ChatColor color;
         private final double speedrunnerMaxHealth;
         private final double gameBorderSize;
         private final double pickPlaceBorderSize;
+        private final int pickPlaceInitialSeconds;
 
-        DifficultyMode(String displayName, ChatColor color, double speedrunnerMaxHealth, double gameBorderSize, double pickPlaceBorderSize) {
+        DifficultyMode(String displayName, ChatColor color, double speedrunnerMaxHealth, double gameBorderSize, double pickPlaceBorderSize, int pickPlaceInitialSeconds) {
             this.displayName = displayName;
             this.color = color;
             this.speedrunnerMaxHealth = speedrunnerMaxHealth;
             this.gameBorderSize = gameBorderSize;
             this.pickPlaceBorderSize = pickPlaceBorderSize;
+            this.pickPlaceInitialSeconds = pickPlaceInitialSeconds;
         }
 
         public String getDisplayName() {
@@ -201,6 +203,10 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
         public double getPickPlaceBorderSize() {
             return pickPlaceBorderSize;
+        }
+
+        public int getPickPlaceInitialSeconds() {
+            return pickPlaceInitialSeconds;
         }
 
         public static DifficultyMode fromString(String input) {
@@ -402,7 +408,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         final List<BlockChangeRecord> blockChanges = new ArrayList<>();
     }
 
-    private static final String PLUGIN_VERSION = "1.8.4";
+    private static final String PLUGIN_VERSION = "1.8.5";
     private static final String WORLD_RESET_FLAG_NAME = "pending_world_reset.flag";
     private static final float DEFAULT_WALK_SPEED = 0.2f;
     private static final float STARTING_SPEED_V_WALK_SPEED = 0.4f;
@@ -440,6 +446,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     private static final String UI_READY_NO = "READY_NO";
 
     private static final double PRE_GAME_BORDER_SIZE = 30.0;
+    private static final double COUNTDOWN_FINAL_BORDER_SIZE = 10.0;
     private static final double DEFAULT_MINECRAFT_BORDER = 30000000.0;
     private static final long IMPOSSIBLE_TIME_LIMIT_SECONDS = 4L * 60L * 60L;
     private static final int MAX_PAUSE_SECONDS = 180;
@@ -451,9 +458,9 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     private static final long REPLAY_INTERACTION_WINDOW_MILLIS = 15_000L;
     private static final int OCEAN_CHECK_RADIUS = 200;
 
-    // Константы v1.8.0
-    private static final int PICK_PLACE_INITIAL_SECONDS = 120; // 2 минуты
-    private static final int PICK_PLACE_RESTART_BONUS_SECONDS = 60; // +1 минута после перезапуска мира
+    // Константы v1.8.0–v1.8.5
+    private static final int PICK_PLACE_INITIAL_SECONDS = 120; // Базовое значение (IMPOSSIBLE: 2 мин; EASY: 5, MEDIUM: 4, HARD: 3)
+    private static final int PICK_PLACE_RESTART_BONUS_SECONDS = 120; // +2 минуты после перезапуска мира (/sp restart)
     private static final int MAX_SP_RESTARTS = 2;
     private static final int SPEEDRUNNER_LOCK_SECONDS = 10;
     private static final double PORTAL_HIGHLIGHT_RADIUS = 64.0;
@@ -514,6 +521,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     private Location runnerInitialNetherPortalCenter = null;
     private long lastWrongPortalWarningMillis = 0L;
     private long lastBorderWarningMillis = 0L;
+    private final Map<UUID, Long> lastPreGameZoneReturnNoticeMillis = new HashMap<>();
 
     private World activeOverworld = null;
     private Location chosenStartLocation = null;
@@ -1122,13 +1130,33 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     }
 
     // =========================================================================
-    // ТАЙМЕР ВЫБОРА МЕСТА СТАРТА (2 МИНУТЫ, BOSSBAR) И ЛИМИТ /sp restart (2 РАЗА)
+    // ТАЙМЕР ВЫБОРА МЕСТА СТАРТА (ЗАВИСИТ ОТ СЛОЖНОСТИ: 5/4/3/2 МИН) И /sp restart (+2 МИН)
     // =========================================================================
+
+    private int getPickPlaceInitialSecondsForDifficulty(DifficultyMode difficulty) {
+        return difficulty != null ? difficulty.getPickPlaceInitialSeconds() : PICK_PLACE_INITIAL_SECONDS;
+    }
+
+    private String formatMinutesRussian(int minutes) {
+        int mod100 = minutes % 100;
+        int mod10 = minutes % 10;
+        if (mod100 >= 11 && mod100 <= 14) {
+            return minutes + " минут";
+        }
+        if (mod10 == 1) {
+            return minutes + " минута";
+        }
+        if (mod10 >= 2 && mod10 <= 4) {
+            return minutes + " минуты";
+        }
+        return minutes + " минут";
+    }
 
     private void startPickPlaceTimer() {
         cancelPickPlaceTimer();
-        pickPlaceSecondsLeft = PICK_PLACE_INITIAL_SECONDS;
-        pickPlaceMaxSeconds = PICK_PLACE_INITIAL_SECONDS;
+        int initialSeconds = getPickPlaceInitialSecondsForDifficulty(selectedDifficulty);
+        pickPlaceSecondsLeft = initialSeconds;
+        pickPlaceMaxSeconds = initialSeconds;
         pickPlaceRestartInProgress = false;
 
         pickPlaceBossBar = Bukkit.createBossBar(
@@ -1385,7 +1413,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             speedrunner.setFlying(true);
             speedrunner.teleport(centerLoc);
 
-            // Добавляем +1 минуту ТОЛЬКО после того, как мир полностью перезапустился
+            // Добавляем +2 минуты ТОЛЬКО после того, как мир полностью перезапустился (v1.8.5)
             pickPlaceSecondsLeft += PICK_PLACE_RESTART_BONUS_SECONDS;
             pickPlaceMaxSeconds = Math.max(pickPlaceMaxSeconds, pickPlaceSecondsLeft);
             updatePickPlaceBossBar();
@@ -1393,7 +1421,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             updateSidebarScoreboard();
 
             Bukkit.broadcastMessage(ChatColor.GOLD + "[Manhunt] " + ChatColor.GREEN
-                    + "Новый мир успешно создан! К таймеру выбора места добавлена +1 минута.");
+                    + "Новый мир успешно создан! К таймеру выбора места добавлены +2 минуты.");
             Bukkit.broadcastMessage(ChatColor.GOLD + "[Manhunt] " + ChatColor.YELLOW
                     + "Осталось попыток /sp restart: " + ChatColor.AQUA + remainingRestarts
                     + ChatColor.YELLOW + " из " + MAX_SP_RESTARTS + ".");
@@ -2109,7 +2137,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             player.sendMessage(ChatColor.YELLOW + "Доступные команды спидранера (в строгой последовательности):");
             player.sendMessage(ChatColor.GRAY + "1. /sp difficulty select <easy|medium|hard|impossible>");
             player.sendMessage(ChatColor.GRAY + "2. /sp pickplace start");
-            player.sendMessage(ChatColor.GRAY + "   • /sp restart — пересоздать мир во время выбора места (макс. 2 раза, +1 мин)");
+            player.sendMessage(ChatColor.GRAY + "   • /sp restart — пересоздать мир во время выбора места (макс. 2 раза, +2 мин)");
             player.sendMessage(ChatColor.GRAY + "3. /sp pickplace end");
             return true;
         }
@@ -4186,6 +4214,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         lastRunnerLocationsByWorld.clear();
         lastHunterCompassTarget.clear();
         lastHunterCompassSlot.clear();
+        lastPreGameZoneReturnNoticeMillis.clear();
         trackedRunnerEffects.clear();
         startingSpeedRemainingTicks = 0;
         runnerOverworldPortalBlocks.clear();
@@ -4234,11 +4263,12 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         startPickPlaceTimer();
 
         int zoneSize = (int) selectedDifficulty.getPickPlaceBorderSize();
+        int initialMinutes = Math.max(1, getPickPlaceInitialSecondsForDifficulty(selectedDifficulty) / 60);
         int remainingRestarts = Math.max(0, MAX_SP_RESTARTS - spRestartsUsed);
         speedrunner.sendMessage(ChatColor.GREEN + "Вы переведены в режим Наблюдателя в зоне "
-                + zoneSize + "x" + zoneSize + " блоков от (0, 0). У вас есть 2 минуты!");
+                + zoneSize + "x" + zoneSize + " блоков от (0, 0). У вас есть " + formatMinutesRussian(initialMinutes) + "!");
         speedrunner.sendMessage(ChatColor.AQUA + "Если мир не понравился, введите: " + ChatColor.GOLD + "/sp restart"
-                + ChatColor.GRAY + " (осталось попыток: " + remainingRestarts + "/" + MAX_SP_RESTARTS + ", +1 мин после перезапуска)");
+                + ChatColor.GRAY + " (осталось попыток: " + remainingRestarts + "/" + MAX_SP_RESTARTS + ", +2 мин после перезапуска)");
         speedrunner.sendMessage(ChatColor.YELLOW + "Когда выберете место старта, введите: " + ChatColor.GOLD + "/sp pickplace end");
     }
 
@@ -4255,7 +4285,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         World world = runnerLoc != null && runnerLoc.getWorld() != null ? runnerLoc.getWorld() : getMainOverworld();
         removeWaitingBox();
 
-        double halfZone = selectedDifficulty != null ? (selectedDifficulty.getPickPlaceBorderSize() / 2.0 - 0.5) : 249.5;
+        double halfZone = selectedDifficulty != null ? (selectedDifficulty.getPickPlaceBorderSize() / 2.0 - 0.5) : 499.5;
         double rawX = runnerLoc != null ? runnerLoc.getX() : 0.5;
         double rawZ = runnerLoc != null ? runnerLoc.getZ() : 0.5;
         float yaw = runnerLoc != null ? runnerLoc.getYaw() : 0.0f;
@@ -4359,14 +4389,22 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         gameState = GameState.COUNTDOWN;
 
         World world = getGameBorderWorld();
-        dispatchWorldBorderCommand(world, "set 30");
-        dispatchWorldBorderCommand(world, "set 5 15s");
+        WorldBorder border = world.getWorldBorder();
+        if (chosenStartLocation != null && world.equals(chosenStartLocation.getWorld())) {
+            border.setCenter(chosenStartLocation.getX(), chosenStartLocation.getZ());
+            dispatchWorldBorderCommand(world, "center " + chosenStartLocation.getX() + " " + chosenStartLocation.getZ());
+        }
+        border.setSize(PRE_GAME_BORDER_SIZE);
+        border.setSize(COUNTDOWN_FINAL_BORDER_SIZE, 15L);
+        dispatchWorldBorderCommand(world, "set " + (int) PRE_GAME_BORDER_SIZE);
+        dispatchWorldBorderCommand(world, "set " + (int) COUNTDOWN_FINAL_BORDER_SIZE + " 15s");
 
         countdownTask = new BukkitRunnable() {
             int secondsLeft = 15;
 
             @Override
             public void run() {
+                enforcePreGameZoneForOnlinePlayers();
                 if (secondsLeft > 0) {
                     ChatColor color = secondsLeft <= 3 ? ChatColor.RED
                             : (secondsLeft <= 5 ? ChatColor.GOLD : ChatColor.GREEN);
@@ -4426,6 +4464,17 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         readyPlayers.clear();
         removeWaitingBox();
 
+        World borderWorld = getGameBorderWorld();
+        if (borderWorld != null) {
+            WorldBorder border = borderWorld.getWorldBorder();
+            if (chosenStartLocation != null && borderWorld.equals(chosenStartLocation.getWorld())) {
+                border.setCenter(chosenStartLocation.getX(), chosenStartLocation.getZ());
+            }
+            border.setSize(COUNTDOWN_FINAL_BORDER_SIZE);
+            dispatchWorldBorderCommand(borderWorld, "set " + (int) COUNTDOWN_FINAL_BORDER_SIZE);
+        }
+        enforcePreGameZoneForOnlinePlayers();
+
         for (World w : Bukkit.getWorlds()) {
             try {
                 w.setPVP(true);
@@ -4456,13 +4505,145 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     private void cancelCountdownAndRestoreBorder() {
         cancelCountdown();
         gameState = GameState.WAITING_READY;
-        dispatchWorldBorderCommand(getGameBorderWorld(), "set 30 1s");
+        World world = getGameBorderWorld();
+        if (world != null) {
+            world.getWorldBorder().setSize(PRE_GAME_BORDER_SIZE, 1L);
+            dispatchWorldBorderCommand(world, "set " + (int) PRE_GAME_BORDER_SIZE + " 1s");
+        }
     }
 
     private World getGameBorderWorld() {
         return chosenStartLocation != null && chosenStartLocation.getWorld() != null
                 ? chosenStartLocation.getWorld()
                 : getMainOverworld();
+    }
+
+    // =========================================================================
+    // АВТОМАТИЧЕСКИЙ ВОЗВРАТ ИГРОКОВ В ГРАНИЦЫ СТАРТОВОЙ / БЕЗОПАСНОЙ ЗОНЫ (v1.8.5)
+    // =========================================================================
+
+    private boolean isPreGameBorderZoneState() {
+        return gameState == GameState.WAITING_READY
+                || gameState == GameState.COUNTDOWN
+                || gameState == GameState.PRE_HIT_WAIT;
+    }
+
+    private void enforcePreGameZoneForOnlinePlayers() {
+        if (gamePaused || longTermStopped) return;
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            if (p == null || !p.isOnline() || p.isDead()) continue;
+            returnPlayerInsidePreGameZoneIfOutside(p, p.getLocation(), null);
+        }
+    }
+
+    private boolean returnPlayerInsidePreGameZoneIfOutside(Player player, Location checkLoc, PlayerMoveEvent moveEvent) {
+        if (player == null || !player.isOnline() || player.isDead() || checkLoc == null) return false;
+
+        // 1. Стартовая зона без PvP / до первого удара (WAITING_READY 30x30, COUNTDOWN 30->10, PRE_HIT_WAIT 10x10)
+        if (isPreGameBorderZoneState()) {
+            World borderWorld = getGameBorderWorld();
+            if (borderWorld == null) return false;
+
+            WorldBorder border = borderWorld.getWorldBorder();
+            Location center = border.getCenter();
+            double centerX = (chosenStartLocation != null && borderWorld.equals(chosenStartLocation.getWorld()))
+                    ? chosenStartLocation.getX()
+                    : center.getX();
+            double centerZ = (chosenStartLocation != null && borderWorld.equals(chosenStartLocation.getWorld()))
+                    ? chosenStartLocation.getZ()
+                    : center.getZ();
+
+            double activeSize = border.getSize();
+            if (gameState == GameState.PRE_HIT_WAIT) {
+                activeSize = Math.min(activeSize, COUNTDOWN_FINAL_BORDER_SIZE);
+            } else {
+                activeSize = Math.min(activeSize, PRE_GAME_BORDER_SIZE);
+            }
+
+            double allowedHalf = Math.max(1.0, activeSize / 2.0 - 0.6);
+            boolean wrongWorld = checkLoc.getWorld() == null || !borderWorld.equals(checkLoc.getWorld());
+            double dx = wrongWorld ? Double.MAX_VALUE : (checkLoc.getX() - centerX);
+            double dz = wrongWorld ? Double.MAX_VALUE : (checkLoc.getZ() - centerZ);
+
+            if (!wrongWorld && Math.abs(dx) <= allowedHalf && Math.abs(dz) <= allowedHalf) {
+                return false;
+            }
+
+            double returnHalf = Math.max(0.5, allowedHalf - 0.5);
+            double clampedX = wrongWorld ? centerX : Math.max(centerX - returnHalf, Math.min(centerX + returnHalf, checkLoc.getX()));
+            double clampedZ = wrongWorld ? centerZ : Math.max(centerZ - returnHalf, Math.min(centerZ + returnHalf, checkLoc.getZ()));
+            double refY = (wrongWorld && chosenStartLocation != null) ? chosenStartLocation.getY() : checkLoc.getY();
+
+            Location safeLoc = findSafeLocationInsideZone(borderWorld, clampedX, refY, clampedZ, checkLoc.getYaw(), checkLoc.getPitch());
+            player.setFallDistance(0.0f);
+            if (moveEvent != null && !wrongWorld) {
+                moveEvent.setTo(safeLoc);
+            } else {
+                player.teleport(safeLoc);
+            }
+            notifyPreGameZoneReturnThrottled(player);
+            return true;
+        }
+
+        // 2. Коробка ожидания (PREPARE / DIFFICULTY_SELECTED / PICKING_PLACE для всех, кроме спидранера в PICKING_PLACE)
+        if (waitingBoxBuilt && chosenStartLocation != null && chosenStartLocation.getWorld() != null
+                && (gameState == GameState.PREPARE || gameState == GameState.DIFFICULTY_SELECTED || gameState == GameState.PICKING_PLACE)) {
+            if (gameState == GameState.PICKING_PLACE && speedrunnerUuid != null && speedrunnerUuid.equals(player.getUniqueId())) {
+                return false;
+            }
+            World boxWorld = chosenStartLocation.getWorld();
+            boolean wrongWorld = checkLoc.getWorld() == null || !boxWorld.equals(checkLoc.getWorld());
+            boolean outsideBox = wrongWorld
+                    || checkLoc.getX() <= BOX_MIN_X + 0.5 || checkLoc.getX() >= BOX_MAX_X + 0.5
+                    || checkLoc.getY() <= BOX_MIN_Y + 0.5 || checkLoc.getY() >= BOX_MAX_Y
+                    || checkLoc.getZ() <= BOX_MIN_Z + 0.5 || checkLoc.getZ() >= BOX_MAX_Z + 0.5;
+            if (outsideBox) {
+                player.setFallDistance(0.0f);
+                if (moveEvent != null && !wrongWorld) {
+                    moveEvent.setTo(chosenStartLocation);
+                } else {
+                    player.teleport(chosenStartLocation);
+                }
+                notifyPreGameZoneReturnThrottled(player);
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private Location findSafeLocationInsideZone(World world, double targetX, double currentY, double targetZ, float yaw, float pitch) {
+        int bx = Location.locToBlock(targetX);
+        int bz = Location.locToBlock(targetZ);
+        int baseY = Math.max(world.getMinHeight() + 1, Math.min(world.getMaxHeight() - 2, Location.locToBlock(currentY)));
+
+        for (int dy = 0; dy <= 4; dy++) {
+            int[] offsets = dy == 0 ? new int[]{0} : new int[]{dy, -dy};
+            for (int off : offsets) {
+                int y = baseY + off;
+                if (y <= world.getMinHeight() || y >= world.getMaxHeight() - 1) continue;
+                Block feet = world.getBlockAt(bx, y, bz);
+                Block head = world.getBlockAt(bx, y + 1, bz);
+                Block below = world.getBlockAt(bx, y - 1, bz);
+                if (feet.isPassable() && head.isPassable() && !feet.isLiquid() && !head.isLiquid()
+                        && !below.isPassable() && below.getType() != Material.LAVA && below.getType() != Material.FIRE) {
+                    return new Location(world, targetX, y, targetZ, yaw, pitch);
+                }
+            }
+        }
+
+        int surfaceY = getHighestSurfaceYIgnoringBarriers(world, bx, bz) + 1;
+        return new Location(world, targetX, surfaceY, targetZ, yaw, pitch);
+    }
+
+    private void notifyPreGameZoneReturnThrottled(Player player) {
+        long now = System.currentTimeMillis();
+        UUID pid = player.getUniqueId();
+        Long last = lastPreGameZoneReturnNoticeMillis.get(pid);
+        if (last == null || now - last > 2000L) {
+            lastPreGameZoneReturnNoticeMillis.put(pid, now);
+            player.sendMessage(ChatColor.YELLOW + "[Manhunt] Вы находились вне границ зоны и были автоматически возвращены внутрь.");
+        }
     }
 
     // =========================================================================
@@ -4668,10 +4849,17 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
             @Override
             public void run() {
-                if (gameState != GameState.IN_GAME && gameState != GameState.WAITING_READY && gameState != GameState.COUNTDOWN && gameState != GameState.PRE_HIT_WAIT) {
+                if (gamePaused || longTermStopped) {
                     return;
                 }
-                if (gamePaused || longTermStopped) {
+
+                // Автовозврат игроков в границы безопасной зоны (каждые 0.5 сек на этапах подготовки / отсчёта / до первого удара)
+                if (isPreGameBorderZoneState()
+                        || (waitingBoxBuilt && (gameState == GameState.PREPARE || gameState == GameState.DIFFICULTY_SELECTED || gameState == GameState.PICKING_PLACE))) {
+                    enforcePreGameZoneForOnlinePlayers();
+                }
+
+                if (gameState != GameState.IN_GAME && gameState != GameState.WAITING_READY && gameState != GameState.COUNTDOWN && gameState != GameState.PRE_HIT_WAIT) {
                     return;
                 }
 
@@ -5154,6 +5342,14 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             }
             lastPickPlaceRunnerLocation = to.clone();
             return;
+        }
+
+        // Автовозврат в границы безопасной зоны (WAITING_READY / COUNTDOWN / PRE_HIT_WAIT и коробка ожидания)
+        if (isPreGameBorderZoneState()
+                || (waitingBoxBuilt && (gameState == GameState.PREPARE || gameState == GameState.DIFFICULTY_SELECTED || gameState == GameState.PICKING_PLACE))) {
+            if (returnPlayerInsidePreGameZoneIfOutside(player, to, event)) {
+                return;
+            }
         }
 
         if (gameState != GameState.IN_GAME) return;
@@ -5970,6 +6166,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         UUID uuid = p.getUniqueId();
         lastHunterCompassSlot.remove(uuid);
         lastHunterCompassTarget.remove(uuid);
+        lastPreGameZoneReturnNoticeMillis.remove(uuid);
         replayEquipmentCache.remove(uuid);
         replayEquipmentDirty.remove(uuid);
 
@@ -6288,6 +6485,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         lastRunnerLocationsByWorld.clear();
         lastHunterCompassTarget.clear();
         lastHunterCompassSlot.clear();
+        lastPreGameZoneReturnNoticeMillis.clear();
         trackedRunnerEffects.clear();
         startingSpeedRemainingTicks = 0;
         runnerOverworldPortalBlocks.clear();
@@ -6364,20 +6562,20 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     private void sendDifficultyInfo(CommandSender sender) {
         sender.sendMessage(ChatColor.GOLD + "========== Сложности Asonsss_manhunt (v" + PLUGIN_VERSION + ") ==========");
         sender.sendMessage(ChatColor.GREEN + "1. EASY MODE:");
-        sender.sendMessage(ChatColor.GRAY + " • Спидранер имеет 30 HP (+1 HP за каждого охотника), мир 10000x10000, выбор спавна 1000x1000.");
+        sender.sendMessage(ChatColor.GRAY + " • Спидранер имеет 30 HP (+1 HP за каждого охотника), мир 10000x10000, выбор спавна 1000x1000 (5 мин).");
         sender.sendMessage(ChatColor.GRAY + " • Команды: /fortrest, /portal (/pr), /stronghold (/st, в пределах 500 блоков).");
         sender.sendMessage(ChatColor.GRAY + " • Старт (за каждого охотника): Скорость V без FOV (+60 сек), Сила II (+10 мин), Регенерация II (+15 мин).");
 
         sender.sendMessage(ChatColor.YELLOW + "2. MEDIUM MODE:");
-        sender.sendMessage(ChatColor.GRAY + " • Спидранер имеет 30 HP, мир 9000x9000, выбор спавна 500x500.");
+        sender.sendMessage(ChatColor.GRAY + " • Спидранер имеет 30 HP, мир 9000x9000, выбор спавна 1000x1000 (4 мин).");
         sender.sendMessage(ChatColor.GRAY + " • Старт (за каждого охотника): Скорость V без FOV (+30 сек), Сила II (+5 мин), Регенерация II (+5 мин).");
 
         sender.sendMessage(ChatColor.RED + "3. HARD MODE:");
-        sender.sendMessage(ChatColor.GRAY + " • Спидранер имеет 20 HP, мир 8000x8000, выбор спавна 500x500.");
+        sender.sendMessage(ChatColor.GRAY + " • Спидранер имеет 20 HP, мир 8000x8000, выбор спавна 1000x1000 (3 мин).");
         sender.sendMessage(ChatColor.GRAY + " • Старт (за каждого охотника): Скорость V без FOV (+20 сек).");
 
         sender.sendMessage(ChatColor.DARK_PURPLE + "4. IMPOSSIBLE MODE:");
-        sender.sendMessage(ChatColor.GRAY + " • Спидранер имеет 20 HP, выбор спавна 500x500, без стартовых бустов.");
+        sender.sendMessage(ChatColor.GRAY + " • Спидранер имеет 20 HP, выбор спавна 1000x1000 (2 мин), без стартовых бустов.");
         sender.sendMessage(ChatColor.GRAY + " • Охотники выигрывают, если игра длится больше 4 часов.");
         sender.sendMessage(ChatColor.GOLD + "=======================================================");
     }
@@ -6394,8 +6592,8 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
         sender.sendMessage(ChatColor.RED + "Команды и инструменты спидранера:");
         sender.sendMessage(ChatColor.YELLOW + " • Цветные блоки сложности / /sp difficulty select <mode> " + ChatColor.GRAY + "— выбрать сложность");
-        sender.sendMessage(ChatColor.YELLOW + " • Звезда Незера / /sp pickplace start " + ChatColor.GRAY + "— выбор места старта (таймер 2 минуты)");
-        sender.sendMessage(ChatColor.YELLOW + " • /sp restart " + ChatColor.GRAY + "— пересоздать мир (макс. 2 раза, +1 мин после перезапуска)");
+        sender.sendMessage(ChatColor.YELLOW + " • Звезда Незера / /sp pickplace start " + ChatColor.GRAY + "— выбор места старта 1000x1000 (EASY 5м / MEDIUM 4м / HARD 3м / IMPOSSIBLE 2м)");
+        sender.sendMessage(ChatColor.YELLOW + " • /sp restart " + ChatColor.GRAY + "— пересоздать мир (макс. 2 раза, +2 мин после перезапуска)");
         sender.sendMessage(ChatColor.YELLOW + " • /sp pickplace end " + ChatColor.GRAY + "— зафиксировать место старта и выдать блоки готовности");
         sender.sendMessage(ChatColor.YELLOW + " • /portal (или /pr) " + ChatColor.GRAY + "— координаты портала и 5-сек. подсветка вблизи (EASY)");
         sender.sendMessage(ChatColor.YELLOW + " • /stronghold (или /st) " + ChatColor.GRAY + "— координаты крепости в Энд в радиусе 500 бл. (EASY)");
