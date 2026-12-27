@@ -142,7 +142,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 /**
- * Полный исходный код плагина: Asonsss_manhunt (Версия 1.8.5 — Совместимость с Paper 26.3)
+ * Полный исходный код плагина: Asonsss_manhunt (Версия 1.8.6 — Совместимость с Paper 26.3)
  */
 public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecutor, TabCompleter {
 
@@ -408,7 +408,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         final List<BlockChangeRecord> blockChanges = new ArrayList<>();
     }
 
-    private static final String PLUGIN_VERSION = "1.8.5";
+    private static final String PLUGIN_VERSION = "1.8.6";
     private static final String WORLD_RESET_FLAG_NAME = "pending_world_reset.flag";
     private static final float DEFAULT_WALK_SPEED = 0.2f;
     private static final float STARTING_SPEED_V_WALK_SPEED = 0.4f;
@@ -641,6 +641,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         startReplayRecordingTask();
 
         loadSavedGameStateIfPresent();
+        disableWorldBorderRedWarningAllWorlds();
 
         getLogger().info("Asonsss_manhunt v" + PLUGIN_VERSION + " успешно запущен!");
     }
@@ -1345,6 +1346,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         }
 
         activeOverworld = acceptedWorld;
+        disableWorldBorderRedWarning(acceptedWorld);
         return acceptedWorld;
     }
 
@@ -1403,6 +1405,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             border.setSize(selectedDifficulty.getPickPlaceBorderSize());
             dispatchWorldBorderCommand(newWorld, "center 0 0");
             dispatchWorldBorderCommand(newWorld, "set " + (int) selectedDifficulty.getPickPlaceBorderSize());
+            disableWorldBorderRedWarning(newWorld);
 
             int highestY = getHighestSurfaceYIgnoringBarriers(newWorld, 0, 0);
             Location centerLoc = new Location(newWorld, 0.5, highestY + 10.0, 0.5);
@@ -2329,6 +2332,17 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             return true;
         }
 
+        activateLongTermStop("Игра Manhunt поставлена на длительную паузу (/stop)!", null);
+        return true;
+    }
+
+    private void activateLongTermStop(String headline, Player quittingPlayer) {
+        if (gameState != GameState.IN_GAME || longTermStopped) {
+            return;
+        }
+
+        UUID quittingUuid = quittingPlayer != null ? quittingPlayer.getUniqueId() : null;
+
         if (pauseTask != null) {
             pauseTask.cancel();
             pauseTask = null;
@@ -2340,7 +2354,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         prePauseActive = false;
 
         if (!gamePaused) {
-            applyFreezeState(3600 * 24);
+            applyFreezeState(3600 * 24, quittingUuid);
         }
         gamePaused = true;
         longTermStopped = true;
@@ -2348,7 +2362,12 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         frozenLocationsDuringStop.clear();
         for (Player p : Bukkit.getOnlinePlayers()) {
             frozenLocationsDuringStop.put(p.getUniqueId(), p.getLocation().clone());
-            freezePlayerInPlaceSafely(p);
+            if (quittingUuid == null || !quittingUuid.equals(p.getUniqueId())) {
+                freezePlayerInPlaceSafely(p);
+            }
+        }
+        if (quittingPlayer != null) {
+            frozenLocationsDuringStop.put(quittingPlayer.getUniqueId(), quittingPlayer.getLocation().clone());
         }
 
         if (stopBossBar != null) {
@@ -2362,17 +2381,24 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         );
         stopBossBar.setProgress(1.0);
         for (Player p : Bukkit.getOnlinePlayers()) {
-            stopBossBar.addPlayer(p);
+            if (quittingUuid == null || !quittingUuid.equals(p.getUniqueId())) {
+                stopBossBar.addPlayer(p);
+                if (quittingPlayer != null) {
+                    p.sendTitle(ChatColor.RED + "ИГРА НА /stop",
+                            ChatColor.YELLOW + "Спидранер " + quittingPlayer.getName() + " вышел с сервера",
+                            5, 50, 15);
+                }
+            }
         }
 
         saveGameStateToDisk();
+        updateSidebarScoreboard();
 
         Bukkit.broadcastMessage(ChatColor.GOLD + "=============================================");
-        Bukkit.broadcastMessage(ChatColor.RED + "Игра Manhunt поставлена на длительную паузу (/stop)!");
+        Bukkit.broadcastMessage(ChatColor.RED + headline);
         Bukkit.broadcastMessage(ChatColor.YELLOW + "Все позиции, роли, эффекты и компасы сохранены.");
         Bukkit.broadcastMessage(ChatColor.GREEN + "Чтобы возобновить игру в любой момент, пропишите: /resume");
         Bukkit.broadcastMessage(ChatColor.GOLD + "=============================================");
-        return true;
     }
 
     private boolean handleResumeCommand(CommandSender sender) {
@@ -2612,6 +2638,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             }
 
             disableLocatorBarEverywhere();
+            disableWorldBorderRedWarningAllWorlds();
             updateSidebarScoreboard();
             getLogger().info("Состояние игры Manhunt восстановлено из saved_state.yml!");
         } catch (Throwable t) {
@@ -2760,6 +2787,10 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     }
 
     private void applyFreezeState(int pauseSeconds) {
+        applyFreezeState(pauseSeconds, null);
+    }
+
+    private void applyFreezeState(int pauseSeconds, UUID excludePlayerUuid) {
         dispatchConsoleCommandSafe("tick freeze");
 
         savedEffectsDuringPause.clear();
@@ -2767,6 +2798,9 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         int ticks = (pauseSeconds + 5) * 20;
 
         for (Player p : Bukkit.getOnlinePlayers()) {
+            if (excludePlayerUuid != null && excludePlayerUuid.equals(p.getUniqueId())) {
+                continue;
+            }
             List<PotionEffect> copy = new ArrayList<>(p.getActivePotionEffects());
             savedEffectsDuringPause.put(p.getUniqueId(), copy);
             for (PotionEffect eff : copy) {
@@ -3743,6 +3777,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
                 w.setGameRuleValue("spawn_radius", "0");
             } catch (Throwable ignored) {
             }
+            disableWorldBorderRedWarning(w);
         }
 
         chosenStartLocation = boxSpawn.clone();
@@ -3812,6 +3847,35 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         try {
             String keyStr = w.getKey().toString();
             dispatchConsoleCommandSafe("execute in " + keyStr + " run gamerule locator_bar " + valStr);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void disableWorldBorderRedWarningAllWorlds() {
+        for (World w : Bukkit.getWorlds()) {
+            disableWorldBorderRedWarning(w);
+        }
+    }
+
+    private void disableWorldBorderRedWarning(World world) {
+        if (world == null) return;
+        try {
+            WorldBorder border = world.getWorldBorder();
+            border.setWarningDistance(0);
+            border.setWarningTime(0);
+        } catch (Throwable ignored) {
+        }
+        dispatchWorldBorderCommand(world, "warning distance 0");
+        dispatchWorldBorderCommand(world, "warning time 0");
+    }
+
+    private void ensureWorldBorderRedWarningDisabled(World world) {
+        if (world == null) return;
+        try {
+            WorldBorder border = world.getWorldBorder();
+            if (border.getWarningDistance() != 0 || border.getWarningTime() != 0) {
+                disableWorldBorderRedWarning(world);
+            }
         } catch (Throwable ignored) {
         }
     }
@@ -4250,6 +4314,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         border.setSize(selectedDifficulty.getPickPlaceBorderSize());
         dispatchWorldBorderCommand(overworld, "center 0 0");
         dispatchWorldBorderCommand(overworld, "set " + (int) selectedDifficulty.getPickPlaceBorderSize());
+        disableWorldBorderRedWarning(overworld);
 
         int highestY = getHighestSurfaceYIgnoringBarriers(overworld, 0, 0);
         Location centerLoc = new Location(overworld, 0.5, highestY + 10.0, 0.5);
@@ -4339,6 +4404,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         border.setSize(PRE_GAME_BORDER_SIZE);
         dispatchWorldBorderCommand(world, "center " + exactX + " " + exactZ);
         dispatchWorldBorderCommand(world, "set 30");
+        disableWorldBorderRedWarning(world);
 
         readyPlayers.clear();
         gameState = GameState.WAITING_READY;
@@ -4398,6 +4464,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         border.setSize(COUNTDOWN_FINAL_BORDER_SIZE, 15L);
         dispatchWorldBorderCommand(world, "set " + (int) PRE_GAME_BORDER_SIZE);
         dispatchWorldBorderCommand(world, "set " + (int) COUNTDOWN_FINAL_BORDER_SIZE + " 15s");
+        disableWorldBorderRedWarning(world);
 
         countdownTask = new BukkitRunnable() {
             int secondsLeft = 15;
@@ -4472,6 +4539,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             }
             border.setSize(COUNTDOWN_FINAL_BORDER_SIZE);
             dispatchWorldBorderCommand(borderWorld, "set " + (int) COUNTDOWN_FINAL_BORDER_SIZE);
+            disableWorldBorderRedWarning(borderWorld);
         }
         enforcePreGameZoneForOnlinePlayers();
 
@@ -4509,6 +4577,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         if (world != null) {
             world.getWorldBorder().setSize(PRE_GAME_BORDER_SIZE, 1L);
             dispatchWorldBorderCommand(world, "set " + (int) PRE_GAME_BORDER_SIZE + " 1s");
+            disableWorldBorderRedWarning(world);
         }
     }
 
@@ -4693,6 +4762,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         if (selectedDifficulty != null) {
             int targetSize = (int) selectedDifficulty.getGameBorderSize();
             dispatchWorldBorderCommand(world, "set " + targetSize + " 200s");
+            disableWorldBorderRedWarning(world);
 
             if (selectedDifficulty == DifficultyMode.IMPOSSIBLE) {
                 Bukkit.broadcastMessage(ChatColor.DARK_PURPLE + "[Manhunt] Режим IMPOSSIBLE: зона расширяется до 30 000 000 блоков за 200 сек.! У спидранера есть 4 часа!");
@@ -5286,6 +5356,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onWorldLoad(WorldLoadEvent event) {
+        disableWorldBorderRedWarning(event.getWorld());
         if (gameState == GameState.IN_GAME) {
             setLocatorBarInWorld(event.getWorld(), false);
         }
@@ -5472,6 +5543,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         Player player = event.getPlayer();
         World currentWorld = player.getWorld();
         World fromWorld = event.getFrom();
+        ensureWorldBorderRedWarningDisabled(currentWorld);
 
         if (gameState == GameState.IN_GAME) {
             setLocatorBarInWorld(currentWorld, false);
@@ -5871,6 +5943,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     @EventHandler
     public void onPlayerJoin(PlayerJoinEvent event) {
         Player p = event.getPlayer();
+        ensureWorldBorderRedWarningDisabled(p.getWorld());
 
         if (speedrunnerUuid != null && speedrunnerUuid.equals(p.getUniqueId())) {
             cachedRunnerName = p.getName();
@@ -6170,7 +6243,15 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         replayEquipmentCache.remove(uuid);
         replayEquipmentDirty.remove(uuid);
 
-        if (longTermStopped) {
+        if (gameState == GameState.IN_GAME
+                && !longTermStopped
+                && speedrunnerUuid != null
+                && speedrunnerUuid.equals(uuid)) {
+            activateLongTermStop(
+                    "Спидранер " + p.getName() + " вышел с сервера — игра автоматически поставлена на /stop!",
+                    p
+            );
+        } else if (longTermStopped) {
             frozenLocationsDuringStop.put(uuid, p.getLocation().clone());
             saveGameStateToDisk();
         }
@@ -6186,6 +6267,12 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             PotionEffect eff = p.getPotionEffect(slowType);
             if (eff != null && eff.getAmplifier() >= 10) {
                 p.removePotionEffect(slowType);
+            }
+        }
+        Collection<PotionEffect> savedOnQuit = savedEffectsDuringPause.remove(uuid);
+        if (savedOnQuit != null) {
+            for (PotionEffect eff : savedOnQuit) {
+                p.addPotionEffect(eff);
             }
         }
 
@@ -6525,6 +6612,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             border.setSize(DEFAULT_MINECRAFT_BORDER);
             dispatchWorldBorderCommand(world, "center 0 0");
             dispatchWorldBorderCommand(world, "set 30000000");
+            disableWorldBorderRedWarning(world);
         } catch (Throwable ignored) {
         }
     }
@@ -6606,7 +6694,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         sender.sendMessage(ChatColor.GREEN + "Общие команды для всех игроков:");
         sender.sendMessage(ChatColor.YELLOW + " • Блоки готовности / /ready / /unready " + ChatColor.GRAY + "— подтвердить / отменить готовность к старту");
         sender.sendMessage(ChatColor.YELLOW + " • /pause <секунды> (или /p) " + ChatColor.GRAY + "— заморозить игру (до 180 сек, КД 10 мин)");
-        sender.sendMessage(ChatColor.YELLOW + " • /stop и /resume " + ChatColor.GRAY + "— длительная остановка с сохранением и возобновление");
+        sender.sendMessage(ChatColor.YELLOW + " • /stop и /resume " + ChatColor.GRAY + "— длительная остановка с сохранением и возобновление (включается автоматически при выходе спидранера)");
         sender.sendMessage(ChatColor.YELLOW + " • /manhunt difficulty info " + ChatColor.GRAY + "— подробное описание сложностей");
         sender.sendMessage(ChatColor.GOLD + "================================================================");
     }

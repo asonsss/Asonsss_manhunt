@@ -1,8 +1,8 @@
 name: Asonsss_manhunt
-version: '1.8.5'
+version: '1.8.6'
 main: me.asonsss.manhunt.AsonsssManhunt
 api-version: '1.21'
-description: Manhunt plugin v1.8.5 for Paper 26.3 — 1000x1000 pickplace zone on all difficulties, difficulty-based pickplace timers (5/4/3/2 min), +2 min /sp restart bonus, 10-block countdown shrink, and auto-return inside pre-game safe zone
+description: Manhunt plugin v1.8.6 for Paper 26.3 — disables WorldBorder red screen warning vignette completely (warning distance 0 & time 0) and auto-triggers /stop when the speedrunner disconnects during an active game
 commands:
   manhunt:
     description: Основная команда управления Manhunt (включая полный сброс мира /manhunt game restart)
