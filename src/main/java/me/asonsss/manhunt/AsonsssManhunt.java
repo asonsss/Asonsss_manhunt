@@ -142,7 +142,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 /**
- * Полный исходный код плагина: Asonsss_manhunt (Версия 1.8.7 — Совместимость с Paper 26.3)
+ * Полный исходный код плагина: Asonsss_manhunt (Версия 1.8.8 — Совместимость с Paper 26.3)
  */
 public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecutor, TabCompleter {
 
@@ -408,7 +408,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         final List<BlockChangeRecord> blockChanges = new ArrayList<>();
     }
 
-    private static final String PLUGIN_VERSION = "1.8.7";
+    private static final String PLUGIN_VERSION = "1.8.8";
     private static final String WORLD_RESET_FLAG_NAME = "pending_world_reset.flag";
     private static final float DEFAULT_WALK_SPEED = 0.2f;
     private static final float STARTING_SPEED_V_WALK_SPEED = 0.4f;
@@ -429,6 +429,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     private static final String TEAM_HUNTERS = "mh_hunters";
     private static final String OBJECTIVE_SIDEBAR = "mh_sidebar";
     private static final String SIDEBAR_TEAM_PREFIX = "mh_sb_";
+    private static final String SIDEBAR_DIVIDER = ChatColor.DARK_GRAY + "==============================";
     private static final String[] SIDEBAR_ENTRIES = {
             "§0§r", "§1§r", "§2§r", "§3§r", "§4§r", "§5§r", "§6§r", "§7§r", "§8§r"
     };
@@ -505,6 +506,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     private final List<Entity> activePortalHighlightEntities = new ArrayList<>();
 
     // Правило входа в Энд раньше спидранера (проверка при переходе в мир, без сканирования блоков isNearEndPortal)
+    private boolean speedrunnerEnteredNether = false;
     private boolean speedrunnerEnteredEnd = false;
     private final Set<UUID> wipeDropsOnNextDeath = new HashSet<>();
 
@@ -2539,6 +2541,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             cfg.set("elapsedGameSeconds", elapsedGameSeconds);
             cfg.set("startingSpeedRemainingTicks", startingSpeedRemainingTicks);
             cfg.set("activeOverworld", activeOverworld != null ? activeOverworld.getName() : null);
+            cfg.set("speedrunnerEnteredNether", speedrunnerEnteredNether);
             cfg.set("speedrunnerEnteredEnd", speedrunnerEnteredEnd);
 
             if (chosenStartLocation != null && chosenStartLocation.getWorld() != null) {
@@ -2618,6 +2621,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             this.longTermStopped = cfg.getBoolean("longTermStopped", true);
             this.gamePaused = this.longTermStopped;
             this.scoreboardActive = true;
+            this.speedrunnerEnteredNether = cfg.getBoolean("speedrunnerEnteredNether", false);
             this.speedrunnerEnteredEnd = cfg.getBoolean("speedrunnerEnteredEnd", false);
 
             String diffStr = cfg.getString("selectedDifficulty");
@@ -3728,27 +3732,28 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
                 }
             }
 
+            ChatColor timerColor = getTimerDimensionColor();
             String timerLabel;
             String timerValue;
             if (selectedDifficulty == DifficultyMode.IMPOSSIBLE) {
                 long remaining = Math.max(0L, IMPOSSIBLE_TIME_LIMIT_SECONDS - elapsedGameSeconds);
                 timerLabel = ChatColor.LIGHT_PURPLE + "Осталось времени до конца: ";
-                timerValue = ChatColor.RED + formatHhMmSs(remaining);
+                timerValue = timerColor + formatHhMmSs(remaining);
             } else {
                 timerLabel = ChatColor.YELLOW + "Время: ";
-                timerValue = ChatColor.GREEN + formatHhMmSs(elapsedGameSeconds);
+                timerValue = timerColor + formatHhMmSs(elapsedGameSeconds);
             }
 
             String[] lines = new String[]{
                     ChatColor.WHITE + "Сложность: " + diffText,
-                    ChatColor.DARK_GRAY + "====================",
+                    SIDEBAR_DIVIDER,
                     ChatColor.WHITE + "Спидранер: " + ChatColor.RED + runnerName,
                     ChatColor.WHITE + "Охотники: " + ChatColor.BLUE + hunterUuids.size(),
-                    ChatColor.DARK_GRAY + "====================",
+                    SIDEBAR_DIVIDER,
                     timerLabel + timerValue,
-                    ChatColor.DARK_GRAY + "====================",
-                    ChatColor.AQUA + "Asonsss_manhunt v" + PLUGIN_VERSION + " Beta",
-                    ChatColor.GOLD + "/manhunt info - команды"
+                    SIDEBAR_DIVIDER,
+                    ChatColor.GOLD + "/manhunt info - команды",
+                    ChatColor.GRAY + "Asonsss_manhunt v" + PLUGIN_VERSION + " Beta"
             };
 
             for (int i = 0; i < SIDEBAR_ENTRIES.length; i++) {
@@ -3773,6 +3778,16 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         } catch (Throwable t) {
             getLogger().warning("Ошибка обновления Scoreboard: " + t.getMessage());
         }
+    }
+
+    private ChatColor getTimerDimensionColor() {
+        if (speedrunnerEnteredEnd) {
+            return ChatColor.LIGHT_PURPLE;
+        }
+        if (speedrunnerEnteredNether) {
+            return ChatColor.RED;
+        }
+        return ChatColor.GREEN;
     }
 
     private void clearSidebarScoreboard() {
@@ -4377,6 +4392,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         chosenStartLocation = null;
         lastPickPlaceRunnerLocation = null;
         spRestartsUsed = 0;
+        speedrunnerEnteredNether = false;
         speedrunnerEnteredEnd = false;
         wipeDropsOnNextDeath.clear();
         lastRunnerLocations.clear();
@@ -4835,6 +4851,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         elapsedGameSeconds = 0L;
         pauseCooldownEndMillis = 0L;
         combatCooldownEndMillis = 0L;
+        speedrunnerEnteredNether = false;
         speedrunnerEnteredEnd = false;
         speedrunnerDiedThisGame = false;
         gameHasEnded = false;
@@ -5636,10 +5653,13 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             if (event.getCause() == PlayerTeleportEvent.TeleportCause.END_PORTAL
                     && fromWorld.getEnvironment() == World.Environment.NORMAL) {
                 speedrunnerEnteredEnd = true;
+                updateSidebarScoreboard();
             }
 
             if (fromWorld.getEnvironment() == World.Environment.NORMAL
                     && event.getCause() == PlayerTeleportEvent.TeleportCause.NETHER_PORTAL) {
+                speedrunnerEnteredNether = true;
+                updateSidebarScoreboard();
                 runnerOverworldPortalBlocks.clear();
                 collectPortalBlocksAround(from, 5, runnerOverworldPortalBlocks);
                 runnerOverworldPortalCenter = from.clone();
@@ -5661,10 +5681,16 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         if (gameState == GameState.IN_GAME) {
             setLocatorBarInWorld(currentWorld, false);
 
-            // Проверка входа в Энд (v1.8.1)
-            if (currentWorld.getEnvironment() == World.Environment.THE_END) {
+            // Проверка входа в Незер и Энд (v1.8.1 / v1.8.8)
+            if (currentWorld.getEnvironment() == World.Environment.NETHER) {
+                if (speedrunnerUuid != null && speedrunnerUuid.equals(player.getUniqueId()) && !speedrunnerEnteredNether) {
+                    speedrunnerEnteredNether = true;
+                    updateSidebarScoreboard();
+                }
+            } else if (currentWorld.getEnvironment() == World.Environment.THE_END) {
                 if (speedrunnerUuid != null && speedrunnerUuid.equals(player.getUniqueId())) {
                     speedrunnerEnteredEnd = true;
+                    updateSidebarScoreboard();
                 } else if (hunterUuids.contains(player.getUniqueId()) && !speedrunnerEnteredEnd) {
                     punishHunterForEarlyEndEntry(player);
                     return;
@@ -6692,6 +6718,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         gameHasEnded = false;
         gameEndVotes.clear();
         gameRestartVotes.clear();
+        speedrunnerEnteredNether = false;
         speedrunnerEnteredEnd = false;
         wipeDropsOnNextDeath.clear();
         lastRunnerLocations.clear();

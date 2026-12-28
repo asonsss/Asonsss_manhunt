@@ -1,8 +1,8 @@
 name: Asonsss_manhunt
-version: '1.8.7'
+version: '1.8.8'
 main: me.asonsss.manhunt.AsonsssManhunt
 api-version: '1.21'
-description: Manhunt plugin v1.8.7 for Paper 26.3 — instant solo speedrunner start after 15s countdown, player/vote access for /manhunt game start/end/restart with instant OP bypass, and updated versioned sidebar scoreboard
+description: Manhunt plugin v1.8.8 for Paper 26.3 — updated Scoreboard with 30 '=' dividers, gray version line below /manhunt info - команды, and dynamic stopwatch color (green -> red in Nether -> purple in End)
 commands:
   manhunt:
     description: Основная команда управления Manhunt (включая полный сброс мира /manhunt game restart)
