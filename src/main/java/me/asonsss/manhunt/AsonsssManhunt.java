@@ -142,7 +142,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 /**
- * Полный исходный код плагина: Asonsss_manhunt (Версия 1.8.6 — Совместимость с Paper 26.3)
+ * Полный исходный код плагина: Asonsss_manhunt (Версия 1.8.7 — Совместимость с Paper 26.3)
  */
 public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecutor, TabCompleter {
 
@@ -408,7 +408,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         final List<BlockChangeRecord> blockChanges = new ArrayList<>();
     }
 
-    private static final String PLUGIN_VERSION = "1.8.6";
+    private static final String PLUGIN_VERSION = "1.8.7";
     private static final String WORLD_RESET_FLAG_NAME = "pending_world_reset.flag";
     private static final float DEFAULT_WALK_SPEED = 0.2f;
     private static final float STARTING_SPEED_V_WALK_SPEED = 0.4f;
@@ -430,7 +430,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     private static final String OBJECTIVE_SIDEBAR = "mh_sidebar";
     private static final String SIDEBAR_TEAM_PREFIX = "mh_sb_";
     private static final String[] SIDEBAR_ENTRIES = {
-            "§0§r", "§1§r", "§2§r", "§3§r", "§4§r", "§5§r", "§6§r", "§7§r"
+            "§0§r", "§1§r", "§2§r", "§3§r", "§4§r", "§5§r", "§6§r", "§7§r", "§8§r"
     };
 
     // Теги интерактивных предметов хотбара (v1.8.0)
@@ -550,6 +550,10 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     private final Map<UUID, ItemStack> cachedPlayerSkulls = new HashMap<>();
     private final Set<String> replayTeamEntries = new HashSet<>();
     private boolean huntersWinAnnouncedThisGame = false;
+    private boolean speedrunnerDiedThisGame = false;
+    private boolean gameHasEnded = false;
+    private final Set<UUID> gameEndVotes = new HashSet<>();
+    private final Set<UUID> gameRestartVotes = new HashSet<>();
     private Location lastReplaySpectatorLoc = null;
 
     private long elapsedGameSeconds = 0L;
@@ -2032,35 +2036,45 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             return true;
         }
 
-        if (!sender.isOp() && !sender.hasPermission("manhunt.admin")) {
-            sender.sendMessage(ChatColor.RED + "У вас нет прав администратора для выполнения этой команды.");
-            return true;
-        }
-
         if (sub.equals("game")) {
             if (args.length < 2) {
                 sender.sendMessage(ChatColor.RED + "Использование: /manhunt game <start_prepare|start|reset|end|restart>");
                 return true;
             }
             String action = args[1].toLowerCase(Locale.ROOT);
+            boolean isAdmin = isAdminOrOp(sender);
+
             switch (action) {
                 case "start_prepare":
                 case "start":
+                    if (!isAdmin && gameState != GameState.IDLE && gameState != GameState.ENDED) {
+                        sender.sendMessage(ChatColor.RED + "Игра уже запущена! Для принудительного перезапуска подготовки нужны права оператора.");
+                        return true;
+                    }
                     startPreparePhase(sender);
                     return true;
                 case "reset":
+                    if (!isAdmin) {
+                        sender.sendMessage(ChatColor.RED + "У вас нет прав администратора для выполнения этой команды.");
+                        return true;
+                    }
                     resetGameFull(sender);
                     return true;
                 case "end":
-                    endGameCleanup(sender);
+                    handleGameEndCommand(sender, isAdmin);
                     return true;
                 case "restart":
-                    restartWorldFull(sender);
+                    handleGameRestartCommand(sender, isAdmin);
                     return true;
                 default:
                     sender.sendMessage(ChatColor.RED + "Неизвестное действие. Используйте: start_prepare (или start), reset, end или restart.");
                     return true;
             }
+        }
+
+        if (!isAdminOrOp(sender)) {
+            sender.sendMessage(ChatColor.RED + "У вас нет прав администратора для выполнения этой команды.");
+            return true;
         }
 
         if (sub.equals("speedruner") || sub.equals("speedrunner")) {
@@ -2117,6 +2131,91 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
         sendManhuntHelp(sender);
         return true;
+    }
+
+    private boolean isAdminOrOp(CommandSender sender) {
+        return !(sender instanceof Player) || sender.isOp() || sender.hasPermission("manhunt.admin");
+    }
+
+    private List<Player> getOnlineNonAdminPlayers() {
+        List<Player> list = new ArrayList<>();
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            if (!isAdminOrOp(p)) {
+                list.add(p);
+            }
+        }
+        return list;
+    }
+
+    private void handleGameEndCommand(CommandSender sender, boolean isAdmin) {
+        if (isAdmin) {
+            gameEndVotes.clear();
+            endGameCleanup(sender);
+            return;
+        }
+
+        if (!speedrunnerDiedThisGame) {
+            sender.sendMessage(ChatColor.RED + "Команда /manhunt game end без прав оператора доступна только после смерти спидранера!");
+            return;
+        }
+
+        Player player = (Player) sender;
+        gameEndVotes.add(player.getUniqueId());
+
+        List<Player> nonAdmins = getOnlineNonAdminPlayers();
+        boolean allNonAdminsVoted = true;
+        for (Player nonAdmin : nonAdmins) {
+            if (!gameEndVotes.contains(nonAdmin.getUniqueId())) {
+                allNonAdminsVoted = false;
+                break;
+            }
+        }
+
+        if (allNonAdminsVoted) {
+            gameEndVotes.clear();
+            endGameCleanup(sender);
+            return;
+        }
+
+        if (Bukkit.getOnlinePlayers().size() > 1) {
+            Bukkit.broadcastMessage(ChatColor.YELLOW + "Для завершения игры все игроки без прав должны прописать /manhunt game end");
+        }
+    }
+
+    private void handleGameRestartCommand(CommandSender sender, boolean isAdmin) {
+        if (isAdmin) {
+            gameRestartVotes.clear();
+            restartWorldFull(sender);
+            return;
+        }
+
+        boolean ended = gameHasEnded || gameState == GameState.ENDED;
+        if (!ended) {
+            sender.sendMessage(ChatColor.RED + "Команда /manhunt game restart без прав оператора доступна только после завершения игры!");
+            return;
+        }
+
+        Player player = (Player) sender;
+        gameRestartVotes.add(player.getUniqueId());
+
+        List<Player> nonAdmins = getOnlineNonAdminPlayers();
+        boolean allNonAdminsVoted = true;
+        for (Player nonAdmin : nonAdmins) {
+            if (!gameRestartVotes.contains(nonAdmin.getUniqueId())) {
+                allNonAdminsVoted = false;
+                break;
+            }
+        }
+
+        if (allNonAdminsVoted) {
+            gameRestartVotes.clear();
+            restartWorldFull(sender);
+            return;
+        }
+
+        if (Bukkit.getOnlinePlayers().size() > 1) {
+            Bukkit.broadcastMessage(ChatColor.YELLOW + "Для перезапуска сервера, команду /manhunt game restart должны прописать все игроки без прав.");
+        }
     }
 
     private boolean handleSpCommand(CommandSender sender, String[] args) {
@@ -3648,7 +3747,8 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
                     ChatColor.DARK_GRAY + "====================",
                     timerLabel + timerValue,
                     ChatColor.DARK_GRAY + "====================",
-                    ChatColor.GOLD + "/manhunt info - информация о моде"
+                    ChatColor.AQUA + "Asonsss_manhunt v" + PLUGIN_VERSION + " Beta",
+                    ChatColor.GOLD + "/manhunt info - команды"
             };
 
             for (int i = 0; i < SIDEBAR_ENTRIES.length; i++) {
@@ -3658,8 +3758,8 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
                     if (lineTeam == null) {
                         lineTeam = board.registerNewTeam(SIDEBAR_TEAM_PREFIX + i);
                         lineTeam.addEntry(SIDEBAR_ENTRIES[i]);
-                        obj.getScore(SIDEBAR_ENTRIES[i]).setScore(SIDEBAR_ENTRIES.length - i);
                     }
+                    obj.getScore(SIDEBAR_ENTRIES[i]).setScore(SIDEBAR_ENTRIES.length - i);
                     setSidebarTeamText(lineTeam, newLine);
                     lastSidebarLines[i] = newLine;
                 }
@@ -4195,6 +4295,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
     private void resetGameFull(CommandSender sender) {
         resetInternalState(true);
+        gameHasEnded = false;
         clearSidebarScoreboard();
         clearSavedGameStateFile();
         gameState = GameState.IDLE;
@@ -4262,6 +4363,10 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         }
 
         huntersWinAnnouncedThisGame = false;
+        speedrunnerDiedThisGame = false;
+        gameEndVotes.clear();
+        gameRestartVotes.clear();
+        gameHasEnded = true;
         lastReplaySpectatorLoc = null;
         speedrunnerUuid = null;
         cachedRunnerName = "Не выбран";
@@ -4297,7 +4402,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         gameState = GameState.IDLE;
 
         Bukkit.broadcastMessage(ChatColor.GOLD + "[Manhunt] " + ChatColor.GREEN
-                + "Игра завершена администратором. Все роли и команды сброшены.");
+                + "Игра завершена. Все роли и команды сброшены.");
     }
 
     // =========================================================================
@@ -4486,7 +4591,11 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
                 } else {
                     this.cancel();
                     countdownTask = null;
-                    startPreHitWaitPhase();
+                    if (hunterUuids.isEmpty()) {
+                        beginActiveGame();
+                    } else {
+                        startPreHitWaitPhase();
+                    }
                 }
             }
         }.runTaskTimer(this, 0L, 20L);
@@ -4727,6 +4836,10 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         pauseCooldownEndMillis = 0L;
         combatCooldownEndMillis = 0L;
         speedrunnerEnteredEnd = false;
+        speedrunnerDiedThisGame = false;
+        gameHasEnded = false;
+        gameEndVotes.clear();
+        gameRestartVotes.clear();
         wipeDropsOnNextDeath.clear();
         runnerOverworldPortalBlocks.clear();
         runnerOverworldPortalCenter = null;
@@ -6108,6 +6221,8 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         }
 
         if (gameState == GameState.IN_GAME && speedrunnerUuid != null && speedrunnerUuid.equals(deceased.getUniqueId())) {
+            speedrunnerDiedThisGame = true;
+            gameEndVotes.clear();
             startingSpeedRemainingTicks = 0;
             try {
                 deceased.setWalkSpeed(DEFAULT_WALK_SPEED);
@@ -6242,6 +6357,8 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         lastPreGameZoneReturnNoticeMillis.remove(uuid);
         replayEquipmentCache.remove(uuid);
         replayEquipmentDirty.remove(uuid);
+        gameEndVotes.remove(uuid);
+        gameRestartVotes.remove(uuid);
 
         if (gameState == GameState.IN_GAME
                 && !longTermStopped
@@ -6313,6 +6430,8 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
     private void triggerHuntersWinFinal() {
         if (gameState == GameState.ENDED) return;
+        speedrunnerDiedThisGame = true;
+        gameHasEnded = true;
         startingSpeedRemainingTicks = 0;
         stopPauseImmediately(true);
         cleanupPortalHighlight();
@@ -6322,6 +6441,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
     private void triggerSpeedrunnerWin() {
         if (gameState == GameState.ENDED) return;
+        gameHasEnded = true;
         startingSpeedRemainingTicks = 0;
         longTermStopped = false;
         if (stopBossBar != null) {
@@ -6351,6 +6471,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
     private void triggerSpeedrunnerWinByPortalBreak(String breakerName) {
         if (gameState == GameState.ENDED) return;
+        gameHasEnded = true;
         longTermStopped = false;
         if (stopBossBar != null) {
             stopBossBar.removeAll();
@@ -6566,6 +6687,11 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         chosenStartLocation = null;
         lastPickPlaceRunnerLocation = null;
         spRestartsUsed = 0;
+        huntersWinAnnouncedThisGame = false;
+        speedrunnerDiedThisGame = false;
+        gameHasEnded = false;
+        gameEndVotes.clear();
+        gameRestartVotes.clear();
         speedrunnerEnteredEnd = false;
         wipeDropsOnNextDeath.clear();
         lastRunnerLocations.clear();
@@ -6692,6 +6818,9 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         sender.sendMessage(ChatColor.RED + " • Правило Энда: " + ChatColor.GRAY + "вход в Энд раньше спидранера мгновенно убивает охотника с удалением вещей");
 
         sender.sendMessage(ChatColor.GREEN + "Общие команды для всех игроков:");
+        sender.sendMessage(ChatColor.YELLOW + " • /manhunt game start " + ChatColor.GRAY + "— начать подготовку к игре (доступно всем)");
+        sender.sendMessage(ChatColor.YELLOW + " • /manhunt game end " + ChatColor.GRAY + "— завершить игру (для игроков без прав: после смерти спидранера, когда пропишут все без прав)");
+        sender.sendMessage(ChatColor.YELLOW + " • /manhunt game restart " + ChatColor.GRAY + "— перезапуск мира (для игроков без прав: после завершения игры, когда пропишут все без прав)");
         sender.sendMessage(ChatColor.YELLOW + " • Блоки готовности / /ready / /unready " + ChatColor.GRAY + "— подтвердить / отменить готовность к старту");
         sender.sendMessage(ChatColor.YELLOW + " • /pause <секунды> (или /p) " + ChatColor.GRAY + "— заморозить игру (до 180 сек, КД 10 мин)");
         sender.sendMessage(ChatColor.YELLOW + " • /stop и /resume " + ChatColor.GRAY + "— длительная остановка с сохранением и возобновление (включается автоматически при выходе спидранера)");

@@ -1,8 +1,8 @@
 name: Asonsss_manhunt
-version: '1.8.6'
+version: '1.8.7'
 main: me.asonsss.manhunt.AsonsssManhunt
 api-version: '1.21'
-description: Manhunt plugin v1.8.6 for Paper 26.3 — disables WorldBorder red screen warning vignette completely (warning distance 0 & time 0) and auto-triggers /stop when the speedrunner disconnects during an active game
+description: Manhunt plugin v1.8.7 for Paper 26.3 — instant solo speedrunner start after 15s countdown, player/vote access for /manhunt game start/end/restart with instant OP bypass, and updated versioned sidebar scoreboard
 commands:
   manhunt:
     description: Основная команда управления Manhunt (включая полный сброс мира /manhunt game restart)
