@@ -142,7 +142,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 /**
- * Полный исходный код плагина: Asonsss_manhunt (Версия 1.8.8 — Совместимость с Paper 26.3)
+ * Полный исходный код плагина: Asonsss_manhunt (Версия 1.8.9 — Совместимость с Paper 26.3)
  */
 public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecutor, TabCompleter {
 
@@ -408,8 +408,52 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         final List<BlockChangeRecord> blockChanges = new ArrayList<>();
     }
 
-    private static final String PLUGIN_VERSION = "1.8.8";
+    private static final class DisconnectedPlayerSnapshot {
+        final Location location;
+        final ItemStack[] contents;
+        final ItemStack[] armorContents;
+        final ItemStack offHand;
+        final ItemStack[] enderChestContents;
+        final double health;
+        final int foodLevel;
+        final float saturation;
+        final float exhaustion;
+        final int level;
+        final float exp;
+        final int fireTicks;
+        final GameMode gameMode;
+        final boolean hadAnyItems;
+
+        DisconnectedPlayerSnapshot(Player p, boolean hadAnyNonPluginItems) {
+            this.location = p.getLocation().clone();
+            this.contents = cloneItemStackArray(p.getInventory().getStorageContents());
+            this.armorContents = cloneItemStackArray(p.getInventory().getArmorContents());
+            ItemStack off = p.getInventory().getItemInOffHand();
+            this.offHand = (off != null && off.getType() != Material.AIR) ? off.clone() : null;
+            this.enderChestContents = cloneItemStackArray(p.getEnderChest().getContents());
+            this.health = p.getHealth();
+            this.foodLevel = p.getFoodLevel();
+            this.saturation = p.getSaturation();
+            this.exhaustion = p.getExhaustion();
+            this.level = p.getLevel();
+            this.exp = p.getExp();
+            this.fireTicks = p.getFireTicks();
+            this.gameMode = p.getGameMode();
+            this.hadAnyItems = hadAnyNonPluginItems;
+        }
+    }
+
+    private static final String PLUGIN_VERSION = "1.8.9";
     private static final String WORLD_RESET_FLAG_NAME = "pending_world_reset.flag";
+    private static final String[] REQUIRED_PLAYER_DATA_SUBDIRS = {
+            "playerdata",
+            "players/data",
+            "players/advancements",
+            "players/stats",
+            "advancements",
+            "stats",
+            "data"
+    };
     private static final float DEFAULT_WALK_SPEED = 0.2f;
     private static final float STARTING_SPEED_V_WALK_SPEED = 0.4f;
 
@@ -573,6 +617,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
     private BossBar stopBossBar = null;
     private final Map<UUID, Collection<PotionEffect>> savedEffectsDuringPause = new HashMap<>();
     private final Map<UUID, Location> frozenLocationsDuringStop = new HashMap<>();
+    private final Map<UUID, DisconnectedPlayerSnapshot> disconnectedPlayerSnapshots = new HashMap<>();
 
     private NamespacedKey compassKey;
     private NamespacedKey uiItemKey;
@@ -603,9 +648,11 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         getLogger().info("[Asonsss_manhunt] Выполняется полный сброс мира (/manhunt game restart): удаляем "
                 + baseWorldName + ", " + baseWorldName + "_nether, " + baseWorldName + "_the_end и данные игроков...");
 
-        deleteDirectoryRecursive(new File(worldContainer, baseWorldName));
-        deleteDirectoryRecursive(new File(worldContainer, baseWorldName + "_nether"));
-        deleteDirectoryRecursive(new File(worldContainer, baseWorldName + "_the_end"));
+        File baseWorldDir = new File(worldContainer, baseWorldName);
+        deleteDirectoryContentsPreservingSessionLock(baseWorldDir);
+        ensureWorldDataDirectories(baseWorldDir);
+        deleteDirectoryContentsPreservingSessionLock(new File(worldContainer, baseWorldName + "_nether"));
+        deleteDirectoryContentsPreservingSessionLock(new File(worldContainer, baseWorldName + "_the_end"));
 
         File[] children = worldContainer.listFiles();
         if (children != null) {
@@ -615,7 +662,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
                 }
             }
         }
-        getLogger().info("[Asonsss_manhunt] Все 3 измерения, достижения, статистика и данные игроков удалены. Сервер создаст чистый мир!");
+        getLogger().info("[Asonsss_manhunt] Все 3 измерения, достижения, статистика и данные игроков очищены; каталоги playerdata и players/data восстановлены для сохранения игроков!");
     }
 
     @Override
@@ -647,6 +694,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         startReplayRecordingTask();
 
         loadSavedGameStateIfPresent();
+        ensureBaseWorldDataDirectoriesExist();
         disableWorldBorderRedWarningAllWorlds();
 
         getLogger().info("Asonsss_manhunt v" + PLUGIN_VERSION + " успешно запущен!");
@@ -1364,6 +1412,153 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         } catch (Throwable ignored) {
         }
         deleteDirectoryRecursive(worldFolder);
+    }
+
+    private void deleteDirectoryContentsPreservingSessionLock(File dir) {
+        if (dir == null || !dir.exists() || !dir.isDirectory()) return;
+        File[] files = dir.listFiles();
+        if (files != null) {
+            for (File f : files) {
+                if ("session.lock".equalsIgnoreCase(f.getName())) {
+                    continue;
+                }
+                if (f.isDirectory()) {
+                    deleteDirectoryRecursive(f);
+                } else {
+                    f.delete();
+                }
+            }
+        }
+    }
+
+    private void ensureWorldDataDirectories(File worldDir) {
+        if (worldDir == null) return;
+        try {
+            if (!worldDir.exists()) {
+                worldDir.mkdirs();
+            }
+            for (String sub : REQUIRED_PLAYER_DATA_SUBDIRS) {
+                File subDir = new File(worldDir, sub);
+                if (!subDir.isDirectory()) {
+                    subDir.mkdirs();
+                }
+            }
+        } catch (Throwable t) {
+            getLogger().warning("[Asonsss_manhunt] Не удалось проверить/создать каталоги playerdata в " + worldDir + ": " + t.getMessage());
+        }
+    }
+
+    private void ensureBaseWorldDataDirectoriesExist() {
+        try {
+            File worldContainer = Bukkit.getWorldContainer();
+            if (worldContainer == null || !worldContainer.exists()) {
+                worldContainer = new File(".");
+            }
+            String baseWorldName = resolveBaseLevelName();
+            ensureWorldDataDirectories(new File(worldContainer, baseWorldName));
+
+            List<World> worlds = Bukkit.getWorlds();
+            if (worlds != null && !worlds.isEmpty()) {
+                World primary = worlds.get(0);
+                if (primary != null && primary.getWorldFolder() != null) {
+                    ensureWorldDataDirectories(primary.getWorldFolder());
+                }
+            }
+        } catch (Throwable t) {
+            getLogger().warning("[Asonsss_manhunt] Ошибка проверки каталогов сохранения игроков: " + t.getMessage());
+        }
+    }
+
+    private static ItemStack[] cloneItemStackArray(ItemStack[] source) {
+        if (source == null) return new ItemStack[0];
+        ItemStack[] copy = new ItemStack[source.length];
+        for (int i = 0; i < source.length; i++) {
+            ItemStack item = source[i];
+            copy[i] = (item != null && item.getType() != Material.AIR) ? item.clone() : null;
+        }
+        return copy;
+    }
+
+    private static boolean hasAnyRealItem(ItemStack[] items) {
+        if (items == null) return false;
+        for (ItemStack item : items) {
+            if (item != null && item.getType() != Material.AIR && item.getAmount() > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean isPlayerInventoryEmptyIgnoringPluginItems(Player p) {
+        if (p == null) return true;
+        for (ItemStack item : p.getInventory().getStorageContents()) {
+            if (item != null && item.getType() != Material.AIR && item.getAmount() > 0
+                    && !isHunterCompass(item) && !isManhuntUiItem(item)) {
+                return false;
+            }
+        }
+        for (ItemStack armor : p.getInventory().getArmorContents()) {
+            if (armor != null && armor.getType() != Material.AIR && armor.getAmount() > 0) {
+                return false;
+            }
+        }
+        ItemStack off = p.getInventory().getItemInOffHand();
+        return off == null || off.getType() == Material.AIR || off.getAmount() <= 0
+                || isHunterCompass(off) || isManhuntUiItem(off);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void restoreDisconnectedPlayerSnapshotIfReset(Player p) {
+        if (p == null || gameState != GameState.IN_GAME || p.isDead()) {
+            return;
+        }
+        DisconnectedPlayerSnapshot snap = disconnectedPlayerSnapshots.remove(p.getUniqueId());
+        if (snap == null) {
+            return;
+        }
+
+        boolean currentInvEmpty = isPlayerInventoryEmptyIgnoringPluginItems(p);
+        boolean movedUnexpectedly = false;
+        if (snap.location != null && snap.location.getWorld() != null && p.getWorld() != null) {
+            movedUnexpectedly = !snap.location.getWorld().getUID().equals(p.getWorld().getUID())
+                    || snap.location.distanceSquared(p.getLocation()) > 9.0;
+        }
+        boolean xpReset = (snap.level > 0 || snap.exp > 0.01f) && p.getLevel() == 0 && p.getExp() < 0.001f;
+
+        boolean looksWipedByServer = (snap.hadAnyItems && currentInvEmpty)
+                || (movedUnexpectedly && currentInvEmpty && (xpReset || snap.hadAnyItems || snap.location != null));
+
+        if (!looksWipedByServer) {
+            return;
+        }
+
+        try {
+            p.getInventory().setStorageContents(cloneItemStackArray(snap.contents));
+            p.getInventory().setArmorContents(cloneItemStackArray(snap.armorContents));
+            p.getInventory().setItemInOffHand(snap.offHand != null ? snap.offHand.clone() : null);
+            p.getEnderChest().setContents(cloneItemStackArray(snap.enderChestContents));
+            p.setFoodLevel(snap.foodLevel);
+            p.setSaturation(snap.saturation);
+            p.setExhaustion(snap.exhaustion);
+            p.setLevel(snap.level);
+            p.setExp(snap.exp);
+            p.setFireTicks(snap.fireTicks);
+            if (snap.gameMode != null) {
+                p.setGameMode(snap.gameMode);
+            }
+            double maxHp = p.getMaxHealth();
+            if (snap.health > 0.0) {
+                p.setHealth(Math.min(maxHp, snap.health));
+            }
+            if (snap.location != null && snap.location.getWorld() != null) {
+                p.teleport(snap.location);
+            }
+            p.updateInventory();
+            getLogger().warning("[Asonsss_manhunt] Обнаружен сброс данных игрока " + p.getName()
+                    + " при перезаходе — инвентарь и позиция восстановлены из резервного снимка!");
+        } catch (Throwable t) {
+            getLogger().warning("[Asonsss_manhunt] Не удалось восстановить резервный снимок игрока " + p.getName() + ": " + t.getMessage());
+        }
     }
 
     private void deleteDirectoryRecursive(File dir) {
@@ -4412,6 +4607,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         replayEquipmentCache.clear();
         replayEquipmentDirty.clear();
         frozenLocationsDuringStop.clear();
+        disconnectedPlayerSnapshots.clear();
         elapsedGameSeconds = 0L;
         pauseCooldownEndMillis = 0L;
         combatCooldownEndMillis = 0L;
@@ -4868,6 +5064,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         replayEquipmentCache.clear();
         replayEquipmentDirty.clear();
         pendingBlockChangesThisTick.clear();
+        disconnectedPlayerSnapshots.clear();
 
         removeWaitingBox();
         applyActiveGameWorldRules();
@@ -6125,6 +6322,10 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
             return;
         }
 
+        if (gameState == GameState.IN_GAME) {
+            restoreDisconnectedPlayerSnapshotIfReset(p);
+        }
+
         if (longTermStopped) {
             Location savedLoc = frozenLocationsDuringStop.get(p.getUniqueId());
             if (savedLoc != null) {
@@ -6376,51 +6577,62 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
 
     @EventHandler
     public void onPlayerQuit(PlayerQuitEvent event) {
+        ensureBaseWorldDataDirectoriesExist();
+
         Player p = event.getPlayer();
         UUID uuid = p.getUniqueId();
-        lastHunterCompassSlot.remove(uuid);
-        lastHunterCompassTarget.remove(uuid);
-        lastPreGameZoneReturnNoticeMillis.remove(uuid);
-        replayEquipmentCache.remove(uuid);
-        replayEquipmentDirty.remove(uuid);
-        gameEndVotes.remove(uuid);
-        gameRestartVotes.remove(uuid);
-
-        if (gameState == GameState.IN_GAME
-                && !longTermStopped
-                && speedrunnerUuid != null
-                && speedrunnerUuid.equals(uuid)) {
-            activateLongTermStop(
-                    "Спидранер " + p.getName() + " вышел с сервера — игра автоматически поставлена на /stop!",
-                    p
-            );
-        } else if (longTermStopped) {
-            frozenLocationsDuringStop.put(uuid, p.getLocation().clone());
-            saveGameStateToDisk();
-        }
-
-        if (speedrunnerCandidates.remove(uuid)) {
-            checkSpeedrunnerCandidatesAfterRemoval();
-        }
-
-        p.setWalkSpeed(0.2f);
-        p.setFlySpeed(0.1f);
-        PotionEffectType slowType = resolvePotionEffect("slowness", "SLOWNESS", "SLOW");
-        if (slowType != null) {
-            PotionEffect eff = p.getPotionEffect(slowType);
-            if (eff != null && eff.getAmplifier() >= 10) {
-                p.removePotionEffect(slowType);
+        try {
+            if (gameState == GameState.IN_GAME && !p.isDead()) {
+                boolean hadNonPluginItems = !isPlayerInventoryEmptyIgnoringPluginItems(p);
+                disconnectedPlayerSnapshots.put(uuid, new DisconnectedPlayerSnapshot(p, hadNonPluginItems));
             }
-        }
-        Collection<PotionEffect> savedOnQuit = savedEffectsDuringPause.remove(uuid);
-        if (savedOnQuit != null) {
-            for (PotionEffect eff : savedOnQuit) {
-                p.addPotionEffect(eff);
-            }
-        }
 
-        if (readyPlayers.remove(uuid) && gameState == GameState.COUNTDOWN) {
-            cancelCountdownAndRestoreBorder();
+            lastHunterCompassSlot.remove(uuid);
+            lastHunterCompassTarget.remove(uuid);
+            lastPreGameZoneReturnNoticeMillis.remove(uuid);
+            replayEquipmentCache.remove(uuid);
+            replayEquipmentDirty.remove(uuid);
+            gameEndVotes.remove(uuid);
+            gameRestartVotes.remove(uuid);
+
+            if (gameState == GameState.IN_GAME
+                    && !longTermStopped
+                    && speedrunnerUuid != null
+                    && speedrunnerUuid.equals(uuid)) {
+                activateLongTermStop(
+                        "Спидранер " + p.getName() + " вышел с сервера — игра автоматически поставлена на /stop!",
+                        p
+                );
+            } else if (longTermStopped) {
+                frozenLocationsDuringStop.put(uuid, p.getLocation().clone());
+                saveGameStateToDisk();
+            }
+
+            if (speedrunnerCandidates.remove(uuid)) {
+                checkSpeedrunnerCandidatesAfterRemoval();
+            }
+
+            p.setWalkSpeed(0.2f);
+            p.setFlySpeed(0.1f);
+            PotionEffectType slowType = resolvePotionEffect("slowness", "SLOWNESS", "SLOW");
+            if (slowType != null) {
+                PotionEffect eff = p.getPotionEffect(slowType);
+                if (eff != null && eff.getAmplifier() >= 10) {
+                    p.removePotionEffect(slowType);
+                }
+            }
+            Collection<PotionEffect> savedOnQuit = savedEffectsDuringPause.remove(uuid);
+            if (savedOnQuit != null) {
+                for (PotionEffect eff : savedOnQuit) {
+                    p.addPotionEffect(eff);
+                }
+            }
+
+            if (readyPlayers.remove(uuid) && gameState == GameState.COUNTDOWN) {
+                cancelCountdownAndRestoreBorder();
+            }
+        } catch (Throwable t) {
+            getLogger().warning("[Asonsss_manhunt] Ошибка при обработке выхода игрока " + p.getName() + ": " + t.getMessage());
         }
     }
 
@@ -6739,6 +6951,7 @@ public class AsonsssManhunt extends JavaPlugin implements Listener, CommandExecu
         replayEquipmentDirty.clear();
         pendingBlockChangesThisTick.clear();
         frozenLocationsDuringStop.clear();
+        disconnectedPlayerSnapshots.clear();
         elapsedGameSeconds = 0L;
         pauseCooldownEndMillis = 0L;
         combatCooldownEndMillis = 0L;
